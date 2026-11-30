@@ -36,6 +36,33 @@ public class JwtUtil {
                 .compact();
     }
 
+    /** Rol de los tokens servicio↔servicio. No existe en {@code Role}: ningún usuario puede tenerlo. */
+    public static final String SERVICE_ROLE = "SERVICE";
+    /** Prefijo del sujeto de un token de servicio ({@code service:ingestion}, {@code service:emsafe-backend}). */
+    public static final String SERVICE_SUBJECT_PREFIX = "service:";
+
+    /**
+     * Token con el que el monolito se identifica ante otro servicio (AI Forecasting). Los
+     * microservicios firman los suyos con el mismo secreto.
+     */
+    public String generateServiceToken(String serviceName, long lifetimeMs) {
+        return Jwts.builder()
+                .subject(SERVICE_SUBJECT_PREFIX + serviceName)
+                .claim("role", SERVICE_ROLE)
+                .issuedAt(new Date())
+                .expiration(new Date(System.currentTimeMillis() + lifetimeMs))
+                .signWith(getKey())
+                .compact();
+    }
+
+    /** {@code true} si el token (ya validado) es de un servicio y no de un usuario. */
+    public boolean isServiceToken(String token) {
+        Claims claims = parseClaims(token);
+        String subject = claims.getSubject();
+        return SERVICE_ROLE.equals(claims.get("role", String.class))
+                && subject != null && subject.startsWith(SERVICE_SUBJECT_PREFIX);
+    }
+
     public long getExpirationMs() {
         return expirationMs;
     }

@@ -1,6 +1,6 @@
 package com.emsafe;
 
-import com.emsafe.aiforecasting.infrastructure.ForecastingOutboxRelay;
+import com.emsafe.occupationalhealth.infrastructure.outbox.ShiftUpdatedOutboxRelay;
 import com.emsafe.devicemanagement.infrastructure.outbox.DeviceManagementOutboxRelay;
 import com.emsafe.personaldosimetry.infrastructure.DosimetryOutboxRelay;
 import org.junit.jupiter.api.DisplayName;
@@ -54,7 +54,7 @@ class OutboxRelaySchedulingTest {
     @DisplayName("el perfil de test apaga los dos relays por el nombre que usan sus anotaciones")
     void theTestProfileSwitchesOffExactlyThePropertiesTheRelaysRead() {
         assertRelayIsSwitchedOffInTests(DosimetryOutboxRelay.class);
-        assertRelayIsSwitchedOffInTests(ForecastingOutboxRelay.class);
+        assertRelayIsSwitchedOffInTests(ShiftUpdatedOutboxRelay.class);
         assertRelayIsSwitchedOffInTests(DeviceManagementOutboxRelay.class);
     }
 
@@ -75,7 +75,7 @@ class OutboxRelaySchedulingTest {
     @Test
     @DisplayName("el intervalo es configurable y trae un default, para no exigir configuracion en prod")
     void theDelayIsAPlaceholderWithADefault() throws Exception {
-        for (Class<?> relay : new Class<?>[]{DosimetryOutboxRelay.class, ForecastingOutboxRelay.class,
+        for (Class<?> relay : new Class<?>[]{DosimetryOutboxRelay.class, ShiftUpdatedOutboxRelay.class,
                 DeviceManagementOutboxRelay.class}) {
             Scheduled scheduled = relay.getMethod("drainScheduled").getAnnotation(Scheduled.class);
             assertNotNull(scheduled, relay.getSimpleName() + ".drainScheduled está programado");
@@ -100,7 +100,7 @@ class OutboxRelaySchedulingTest {
                 throw new IllegalStateException("la base de datos no responde");
             }
         };
-        var forecasting = new ForecastingOutboxRelay(null, null, null) {
+        var forecasting = new ShiftUpdatedOutboxRelay(null, null, null, null, null) {
             @Override
             public int drainOnce() {
                 throw new IllegalStateException("la base de datos no responde");

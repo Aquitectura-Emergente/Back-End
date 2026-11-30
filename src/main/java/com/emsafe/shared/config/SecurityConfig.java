@@ -58,6 +58,11 @@ public class SecurityConfig {
                                 new Http403ForbiddenEntryPoint(),
                                 AnyRequestMatcher.INSTANCE))
                 .authorizeHttpRequests(auth -> auth
+                        // Llamadas servicio↔servicio (ingesta MQTT y AI Forecasting). Solo con un
+                        // token de servicio (ROLE_SERVICE, ver JwtAuthFilter): ningún usuario, ni
+                        // siquiera ADMIN, entra aquí. Y un token de servicio no entra en nada más,
+                        // porque ninguna otra regla admite ese rol.
+                        .requestMatchers("/internal/**").hasRole("SERVICE")
                         // Public endpoints
                         .requestMatchers(HttpMethod.POST,
                                 "/api/auth/login", "/api/auth/refresh", "/api/auth/register").permitAll()
@@ -67,8 +72,10 @@ public class SecurityConfig {
                                 "/swagger-ui.html",
                                 "/v3/api-docs/**"
                         ).permitAll()
-                        // AI Forecasting: requiere JWT (debe ir antes del permitAll de /api/v1/**)
-                        .requestMatchers("/api/v1/ai-forecasting/**").authenticated()
+                        // AI Forecasting ya no vive aquí: es el microservicio services/ai-forecasting
+                        // (2026-11-29). Si alguien llama a esta ruta en el monolito, se cierra en vez
+                        // de caer en el permitAll de /api/v1/**.
+                        .requestMatchers("/api/v1/ai-forecasting/**").denyAll()
                         // IoT telemetry (edge ingestion + web/mobile consumption).
                         // Público por ahora: el edge no tiene JWT. Endurecer luego
                         // (API key en el POST, JWT en el GET) si se requiere.
