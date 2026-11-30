@@ -1,7 +1,6 @@
 package com.emsafe.personaldosimetry.infrastructure;
 
-import com.emsafe.aiforecasting.application.commands.ExposureWarningRaisedCommand;
-import com.emsafe.aiforecasting.application.commands.UpsertExposureSnapshotCommand;
+import com.emsafe.shared.integration.AiForecastingClient;
 import com.emsafe.occupationalhealth.application.events.EventEnvelope;
 import com.emsafe.occupationalhealth.application.events.inbound.ExposureSessionClosed;
 import com.emsafe.occupationalhealth.application.events.inbound.ExposureSessionOpened;
@@ -106,13 +105,27 @@ public class DosimetryOutboxRelay {
     private final ApplicationEventPublisher publisher;
     private final ObjectMapper json;
     private final Clock clock;
+    /**
+     * AI Forecasting es un microservicio desde el 2026-11-29: lo que antes se le publicaba en proceso
+     * ahora va por HTTP a su inbox. Occupational Health sigue en este proceso y recibe sus hechos
+     * como antes.
+     */
+    private final AiForecastingClient aiForecasting;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public DosimetryOutboxRelay(DosimetryEventRepository events, ApplicationEventPublisher publisher,
-                                ObjectMapper json, Clock clock) {
+                                ObjectMapper json, Clock clock, AiForecastingClient aiForecasting) {
         this.events = events;
         this.publisher = publisher;
         this.json = json;
         this.clock = clock;
+        this.aiForecasting = aiForecasting;
+    }
+
+    /** Sin AI Forecasting desplegado (tests que solo miran Occupational Health). */
+    public DosimetryOutboxRelay(DosimetryEventRepository events, ApplicationEventPublisher publisher,
+                                ObjectMapper json, Clock clock) {
+        this(events, publisher, json, clock, AiForecastingClient.disabled());
     }
 
     @Scheduled(fixedDelayString = "${emsafe.personal-dosimetry.outbox-relay-delay-ms:30000}")
@@ -195,19 +208,20 @@ public class DosimetryOutboxRelay {
 
     private boolean deliver(DosimetryEvent event) {
         try {
-            publisher.publishEvent(switch (event.getEventType()) {
-                case SESSION_CLOSED -> toSessionClosed(event);
+            switch (event.getEventType()) {
+                case SESSION_CLOSED -> publisher.publishEvent(toSessionClosed(event));
                 case SESSION_OPENED -> {
                     // Salud ocupacional abre el turno del operario (después del commit).
                     publisher.publishEvent(toOccupationalHealthOpened(event));
-                    yield toSnapshotUpsert(event);
+                    // AI Forecasting, en otro servicio: un fallo HTTP lanza y deja el hecho pendiente.
+                    if (aiForecasting.enabled()) aiForecasting.exposureSnapshot(toSnapshotUpsert(event));
                 }
                 case WARNING_RAISED -> {
                     publisher.publishEvent(toOccupationalHealthWarning(event));
-                    yield toWarningRaised(event);
+                    if (aiForecasting.enabled()) aiForecasting.exposureWarningRaised(toWarningRaised(event));
                 }
-                default -> toLimitExceeded(event);
-            });
+                default -> publisher.publishEvent(toLimitExceeded(event));
+            }
             return true;
         } catch (RuntimeException e) {
             // Se queda pendiente. El inbox deduplica por eventId, así que el
@@ -322,10 +336,10 @@ public class DosimetryOutboxRelay {
      * el reloj del snapshot e ignoraría las lecturas del tramo ya transcurrido,
      * que son más antiguas y se descartan por ser anteriores.</p>
      */
-    private UpsertExposureSnapshotCommand toSnapshotUpsert(DosimetryEvent event) {
+    AiForecastingClient.ExposureSnapshot toSnapshotUpsert(DosimetryEvent event) {
         Map<String, Object> payload = read(event);
         Instant startedAt = instant(payload.get("startedAt"));
-        return new UpsertExposureSnapshotCommand(event.getId(), event.getId(),
+        return new AiForecastingClient.ExposureSnapshot(event.getId(), event.getId(),
                 event.getOrganizationId(),
                 number(payload.get("workerId")),
                 text(payload.get("sessionId")),
@@ -347,9 +361,9 @@ public class DosimetryOutboxRelay {
      * Forecasting como hacia Occupational Health, coincidiendo con el tipo real
      * del identificador del límite en este contexto.</p>
      */
-    private ExposureWarningRaisedCommand toWarningRaised(DosimetryEvent event) {
+    AiForecastingClient.ExposureWarningRaised toWarningRaised(DosimetryEvent event) {
         Map<String, Object> payload = read(event);
-        return new ExposureWarningRaisedCommand(event.getId(), event.getId(),
+        return new AiForecastingClient.ExposureWarningRaised(event.getId(), event.getId(),
                 event.getOrganizationId(),
                 text(payload.get("sessionId")),
                 number(payload.get("workerId")),

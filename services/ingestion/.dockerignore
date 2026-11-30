@@ -1,0 +1,9 @@
+target/
+.git/
+.github/
+.idea/
+*.iml
+docker-compose.yml
+deploy/
+**/*.md
+services/*/target/

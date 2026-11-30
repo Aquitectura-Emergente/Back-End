@@ -7,6 +7,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
@@ -33,7 +34,15 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 
         String token = extractToken(request);
 
-        if (StringUtils.hasText(token) && jwtUtil.isTokenValid(token)) {
+        if (StringUtils.hasText(token) && jwtUtil.isTokenValid(token) && jwtUtil.isServiceToken(token)) {
+            // Token servicio↔servicio (ingesta, AI Forecasting): no es una cuenta, así que no se
+            // busca en la BD. Solo da ROLE_SERVICE, que SecurityConfig limita a /internal/**.
+            UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
+                    jwtUtil.extractEmail(token), null,
+                    java.util.List.of(new SimpleGrantedAuthority("ROLE_" + JwtUtil.SERVICE_ROLE)));
+            auth.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
+            SecurityContextHolder.getContext().setAuthentication(auth);
+        } else if (StringUtils.hasText(token) && jwtUtil.isTokenValid(token)) {
             String email = jwtUtil.extractEmail(token);
             try {
                 UserDetails userDetails = userDetailsService.loadUserByUsername(email);
