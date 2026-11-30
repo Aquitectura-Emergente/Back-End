@@ -1,13 +1,17 @@
 package com.emsafe.occupationalhealth;
 
-import com.emsafe.aiforecasting.application.ForecastingEventFactory;
-import com.emsafe.aiforecasting.application.UpsertExposureSnapshotHandler;
-import com.emsafe.aiforecasting.application.commands.UpsertExposureSnapshotCommand;
-import com.emsafe.aiforecasting.domain.model.WorkerExposureSnapshot;
-import com.emsafe.aiforecasting.domain.ports.ForecastingOutboxPort;
-import com.emsafe.aiforecasting.domain.ports.OutboxEvent;
-import com.emsafe.aiforecasting.domain.ports.WorkerSnapshotRepository;
-import com.emsafe.aiforecasting.infrastructure.ForecastingOutboxRelay;
+import com.emsafe.iam.infrastructure.security.JwtUtil;
+import com.emsafe.occupationalhealth.infrastructure.outbox.OccupationalHealthOutboxRepository;
+import com.emsafe.occupationalhealth.infrastructure.outbox.ShiftUpdatedOutboxRelay;
+import com.emsafe.shared.integration.AiForecastingClient;
+import org.mockito.ArgumentCaptor;
+import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.transaction.PlatformTransactionManager;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
 import com.emsafe.iam.domain.model.AppUser;
 import com.emsafe.iam.domain.model.Role;
 import com.emsafe.iam.domain.model.UserStatus;
@@ -110,9 +114,11 @@ class OccupationalHealthApiIntegrationTest {
     @Autowired ClosedSessionRecordRepository closedSessions;
     @Autowired ComplianceReportRepository reports;
     @Autowired PlantZoneRepository plantZones;
-    @Autowired UpsertExposureSnapshotHandler forecastingSnapshots;
-    @Autowired WorkerSnapshotRepository forecastingSnapshotStore;
-    @Autowired ForecastingOutboxPort forecastingOutbox;
+    /** AI Forecasting es otro servicio: aquí se registra lo que se le entrega. */
+    @MockBean AiForecastingClient aiForecasting;
+    @Autowired OccupationalHealthOutboxRepository ohOutbox;
+    @Autowired PlatformTransactionManager transactions;
+    @Autowired JwtUtil jwt;
     @Autowired org.springframework.context.ApplicationEventPublisher eventPublisher;
     @Autowired DosimetryEventRepository dosimetryEvents;
     @Autowired com.fasterxml.jackson.databind.ObjectMapper objectMapper;
@@ -126,6 +132,11 @@ class OccupationalHealthApiIntegrationTest {
      * seeder dependen del orden de inserción, y una lectura con fecha propia es
      * lo único que hace determinista la clasificación de la zona.
      */
+    @BeforeEach
+    void aiForecastingIsDeployed() {
+        when(aiForecasting.enabled()).thenReturn(true);
+    }
+
     @BeforeEach
     void setUp() {
         // La base H2 es la misma para toda la clase y estos flujos no se pueden
@@ -262,21 +273,20 @@ class OccupationalHealthApiIntegrationTest {
     }
 
     /**
-     * El tramo que faltaba: que el {@code ShiftUpdated} llegue de verdad al inbox
-     * de AI Forecasting.
+     * El tramo que faltaba: que el {@code ShiftUpdated} llegue de verdad al inbox de AI Forecasting.
      *
-     * <p>No basta el test del listener: esto es lo único que comprueba que Spring
-     * lo invoca tras el commit y que la transacción nueva persiste. Con la
-     * propagación por defecto el guardado se perdería sin error visible.</p>
+     * <p>Desde que AI Forecasting es un microservicio, el hecho se escribe en
+     * {@code occupational_health_outbox} en la misma transacción que la reubicación y el relay lo
+     * entrega por HTTP. Esto comprueba las dos mitades: que el BEFORE_COMMIT lo guarda (sin
+     * transacción nueva, que es donde antes se perdía) y lo que viaja.</p>
      */
     @Test
     @WithMockUser(username = SSO_EMAIL, roles = {"SSO_RESPONSIBLE"})
-    @DisplayName("reubicar mueve también el snapshot de AI Forecasting")
+    @DisplayName("reubicar deja el ShiftUpdated en el outbox y el relay lo entrega a AI Forecasting")
     void relocationReachesTheForecastingInbox() throws Exception {
         String sessionId = "S-IT-E2E";
         Long toZoneId = zoneWithReading("IT zona segura 2", 12.0, "safe");
         startShiftLinkedTo(sessionId);
-        seedForecastingSnapshot(workerId, sessionId, String.valueOf(safeZoneId), 1001L);
 
         mvc.perform(post(API + "/mitigation-actions/relocations")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -284,16 +294,20 @@ class OccupationalHealthApiIntegrationTest {
                                 + "\"toZoneId\":" + toZoneId + ",\"justification\":\"IT\"}"))
                 .andExpect(status().isCreated());
 
-        WorkerExposureSnapshot moved = forecastingSnapshotStore.findBySessionId(sessionId).orElseThrow();
+        List<AiForecastingClient.ShiftUpdated> sent = drainShiftUpdates();
+        AiForecastingClient.ShiftUpdated moved = sent.stream()
+                .filter(s -> sessionId.equals(s.sessionId())).reduce((a, b) -> b).orElseThrow();
         // La zona viaja como el id decimal de plant_zones: es la identidad canónica.
         assertEquals(String.valueOf(toZoneId), moved.zoneId());
         assertEquals(1002L, moved.positionId());
+        assertEquals(workerId, moved.workerId());
+        assertEquals(0, shiftRelay().drainOnce(), "entregado una vez, no se reentrega");
     }
 
     /**
-     * Un operario puede rotar sin que AI Forecasting siga su sesión. El inbox
-     * responde 409 y eso no debe volverse un error del SSO: la reubicación ya
-     * ocurrió y no se puede deshacer.
+     * Un operario puede rotar sin que AI Forecasting siga su sesión. Su inbox responde 409 y eso no debe
+     * volverse un error del SSO: la reubicación ya ocurrió. El relay lo reintenta unas pocas veces (la
+     * apertura puede ir detrás) y luego lo abandona.
      */
     @Test
     @WithMockUser(username = SSO_EMAIL, roles = {"SSO_RESPONSIBLE"})
@@ -301,6 +315,8 @@ class OccupationalHealthApiIntegrationTest {
     void relocationSucceedsWhenForecastingHasNoSnapshot() throws Exception {
         Long toZoneId = zoneWithReading("IT zona segura 3", 11.0, "safe");
         startShiftLinkedTo("S-IT-UNKNOWN");
+        doThrow(new AiForecastingClient.DeliveryException(409, "no snapshot", null))
+                .when(aiForecasting).shiftUpdated(argThat(s -> "S-IT-UNKNOWN".equals(s.sessionId())));
 
         mvc.perform(post(API + "/mitigation-actions/relocations")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -311,34 +327,33 @@ class OccupationalHealthApiIntegrationTest {
 
         mvc.perform(get(API + "/workers/" + workerId + "/shifts/current"))
                 .andExpect(jsonPath("$.data.assignments.length()").value(2));
-        assertTrue(forecastingSnapshotStore.findBySessionId("S-IT-UNKNOWN").isEmpty());
+        for (int pass = 0; pass < 10; pass++) shiftRelay().drainOnce();
+        assertTrue(ohOutbox.findAll().stream()
+                        .filter(e -> e.getPayload().contains("S-IT-UNKNOWN"))
+                        .allMatch(e -> e.getPublishedAt() != null && e.getLastError().startsWith("abandoned")),
+                "se abandona tras los reintentos y no encabeza la cola para siempre");
     }
 
     /**
-     * El círculo completo con el contexto del compañero: AI Forecasting sugiere
-     * la rotación, el SSO la aprueba y el resultado vuelve a AI Forecasting.
+     * El círculo completo con el contexto del compañero: AI Forecasting sugiere la rotación, el SSO la
+     * aprueba y el resultado vuelve a AI Forecasting.
      *
-     * <p>Una rotación es un intercambio, así que aprobarla publica <b>dos</b>
-     * {@code ShiftUpdated} —uno por operario— y los dos snapshots tienen que
-     * acabar cruzados.</p>
+     * <p>Una rotación es un intercambio, así que aprobarla publica <b>dos</b> {@code ShiftUpdated} —uno
+     * por operario— y los dos tienen que llevar la zona y el puesto del otro.</p>
      */
     @Test
-    @DisplayName("aprobar una rotación sugerida cruza los dos snapshots de AI Forecasting")
+    @DisplayName("aprobar una rotación sugerida manda a AI Forecasting los dos turnos cruzados")
     void approvedRotationReachesTheForecastingInbox() throws Exception {
         Long partnerId = userId("partner-it@emsafe.test", Role.WORKER, ORG);
         Long partnerZoneId = zoneWithReading("IT zona segura 4", 15.0, "safe");
 
         startShiftFor(workerId, 1001L, safeZoneId, "S-IT-AT-RISK");
         startShiftFor(partnerId, 1002L, partnerZoneId, "S-IT-PARTNER");
-        seedForecastingSnapshot(workerId, "S-IT-AT-RISK", String.valueOf(safeZoneId), 1001L);
-        seedForecastingSnapshot(partnerId, "S-IT-PARTNER", String.valueOf(partnerZoneId), 1002L);
 
-        mvc.perform(post(API + "/inbox/rotation-suggested")
-                        .with(asAdmin())
+        mvc.perform(post("/internal/occupational-health/rotation-suggested")
+                        .header("Authorization", "Bearer " + jwt.generateServiceToken("ai-forecasting", 60_000))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"organizationId\":" + ORG + ",\"workerId\":" + workerId
-                                + ",\"suggestionId\":\"sg-e2e\",\"candidateWorkerIds\":["
-                                + partnerId + "],\"rationale\":\"proyeccion IT\"}"))
+                        .content(rotationSuggestedMessage("sg-e2e", partnerId)))
                 .andExpect(status().isAccepted());
 
         List<MitigationAction> open = actions.findOpenByWorker(ORG, workerId);
@@ -354,105 +369,83 @@ class OccupationalHealthApiIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.state").value("APPLIED"));
 
-        // Cada uno ocupa ahora el puesto y la zona del otro.
-        WorkerExposureSnapshot atRisk = forecastingSnapshotStore
-                .findBySessionId("S-IT-AT-RISK").orElseThrow();
+        List<AiForecastingClient.ShiftUpdated> sent = drainShiftUpdates();
+        AiForecastingClient.ShiftUpdated atRisk = last(sent, "S-IT-AT-RISK");
         assertEquals(String.valueOf(partnerZoneId), atRisk.zoneId());
         assertEquals(1002L, atRisk.positionId());
-
-        WorkerExposureSnapshot partner = forecastingSnapshotStore
-                .findBySessionId("S-IT-PARTNER").orElseThrow();
+        AiForecastingClient.ShiftUpdated partner = last(sent, "S-IT-PARTNER");
         assertEquals(String.valueOf(safeZoneId), partner.zoneId());
         assertEquals(1001L, partner.positionId());
     }
 
-    // ── El relay del outbox de AI Forecasting ────────────────────────────────
+    // ── Lo que llega de AI Forecasting (microservicio) ───────────────────────
 
     /**
-     * El sentido contrario: lo que el agente sugiere tiene que llegar aquí.
-     *
-     * <p>Antes del relay, {@code RotationSuggested} se quedaba en {@code af_outbox}
-     * y la única forma de que entrara era un POST manual al inbox.</p>
+     * El sentido contrario: lo que el agente sugiere tiene que llegar aquí. Lo entrega el relay de
+     * {@code af_outbox} del microservicio, por {@code /internal/occupational-health/rotation-suggested},
+     * con el sobre entero.
      */
     @Test
-    @DisplayName("el relay entrega una sugerencia del outbox y la deja propuesta")
-    void relayDeliversRotationSuggested() throws Exception {
+    @DisplayName("una sugerencia del microservicio entra como propuesta, y su reintento no la duplica")
+    void rotationSuggestedFromTheServiceIsDeduplicatedByEventId() throws Exception {
         Long partnerId = userId("partner-relay@emsafe.test", Role.WORKER, ORG);
         Long partnerZoneId = zoneWithReading("IT zona relay", 14.0, "safe");
         startShiftFor(workerId, 1001L, safeZoneId, "S-RELAY-A");
         startShiftFor(partnerId, 1002L, partnerZoneId, "S-RELAY-B");
-        forecastingOutbox.append(rotationSuggestedInOutbox("af-ev-1", partnerId));
+        String body = rotationSuggestedMessage("af-ev-1", partnerId);
+        String token = jwt.generateServiceToken("ai-forecasting", 60_000);
 
-        assertEquals(1, relay().drainOnce());
+        for (int attempt = 0; attempt < 2; attempt++) {
+            mvc.perform(post("/internal/occupational-health/rotation-suggested")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isAccepted());
+        }
 
         List<MitigationAction> open = actions.findOpenByWorker(ORG, workerId);
-        assertEquals(1, open.size(), "la sugerencia entra como una propuesta");
+        assertEquals(1, open.size(), "el reintento con el mismo eventId no abre otra propuesta");
         assertEquals(MitigationType.ROTATION, open.get(0).getType());
         assertEquals(MitigationOrigin.AI_SUGGESTION, open.get(0).getOrigin());
-        assertNotNull(forecastingOutbox.findById("af-ev-1").orElseThrow().publishedAt(),
-                "entregado es publicado");
     }
 
     @Test
-    @DisplayName("una segunda pasada no reentrega ni duplica la propuesta")
-    void relayDoesNotRedeliver() throws Exception {
-        Long partnerId = userId("partner-relay2@emsafe.test", Role.WORKER, ORG);
-        Long partnerZoneId = zoneWithReading("IT zona relay 2", 13.0, "safe");
-        startShiftFor(workerId, 1001L, safeZoneId, "S-RELAY-C");
-        startShiftFor(partnerId, 1002L, partnerZoneId, "S-RELAY-D");
-        forecastingOutbox.append(rotationSuggestedInOutbox("af-ev-2", partnerId));
-
-        relay().drainOnce();
-        assertEquals(0, relay().drainOnce(), "ya no está pendiente");
-
-        assertEquals(1, actions.findOpenByWorker(ORG, workerId).size());
+    @DisplayName("solo un servicio puede entregar sugerencias por /internal")
+    void internalRotationSuggestedNeedsAServiceToken() throws Exception {
+        mvc.perform(post("/internal/occupational-health/rotation-suggested")
+                        .with(asAdmin())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(rotationSuggestedMessage("af-ev-x", workerId)))
+                .andExpect(status().isForbidden());
     }
 
-    /**
-     * Si no se marcaran, encabezarían la cola para siempre y taparían los hechos
-     * siguientes. Marcar no borra: el evento sigue en la tabla.
-     */
-    @Test
-    @DisplayName("un hecho sin consumidor se marca y no atasca la cola")
-    void relayMarksEventsWithoutConsumer() {
-        forecastingOutbox.append(new OutboxEvent("af-ev-3",
-                ForecastingEventFactory.PREDICTIVE_RISK_DETECTED, OutboxEvent.SCHEMA_VERSION,
-                ORG, "assessment-1", Instant.now().truncatedTo(ChronoUnit.MICROS),
-                "corr-3", null, Map.of("workerId", workerId, "criticality", "HIGH"), null));
-
-        assertEquals(1, relay().drainOnce());
-
-        assertNotNull(forecastingOutbox.findById("af-ev-3").orElseThrow().publishedAt());
-        assertTrue(actions.findOpenByWorker(ORG, workerId).isEmpty(),
-                "no abre ninguna medida: nadie lo consume todavía");
+    /** El cuerpo que manda {@code OccupationalHealthGateway} del microservicio. */
+    private String rotationSuggestedMessage(String eventId, Long candidateId) {
+        return """
+                {"envelope":{"eventId":"%s","schemaVersion":1,"organizationId":%d,
+                             "occurredAt":"%s","correlationId":"corr-%s","causationId":"cause-%s"},
+                 "suggestionId":"assessment-sg","workerId":%d,"candidateWorkerIds":[%d],
+                 "projectedExceedanceAt":"%s","criticality":"HIGH","rationale":"proyeccion del agente"}
+                """.formatted(eventId, ORG, LocalDateTime.now().withNano(0), eventId, eventId, workerId,
+                candidateId, LocalDateTime.now().plusHours(2).withNano(0));
     }
 
-    /**
-     * Se construye a mano porque el bean está apagado en el perfil de test: un
-     * @Scheduled dispararía en medio de los asserts. Lo que no queda cubierto es
-     * el cableado del scheduler, igual que pasa con RetentionJob.
-     */
-    private ForecastingOutboxRelay relay() {
-        return new ForecastingOutboxRelay(forecastingOutbox, eventPublisher, Clock.systemUTC());
+    /** Se construye a mano: el bean está apagado en el perfil de test (sería un @Scheduled entre asserts). */
+    private ShiftUpdatedOutboxRelay shiftRelay() {
+        return new ShiftUpdatedOutboxRelay(ohOutbox, aiForecasting, objectMapper, Clock.systemUTC(), transactions);
     }
 
-    private Map<String, Object> rotationPayload(Long candidateId) {
-        return Map.of(
-                "organizationId", ORG,
-                "workerId", workerId,
-                "suggestionId", "assessment-sg",
-                "candidateWorkerIds", List.of(candidateId),
-                "projectedExceedanceAt", LocalDateTime.now().plusHours(2)
-                        .format(java.time.format.DateTimeFormatter.ISO_LOCAL_DATE_TIME),
-                "criticality", "HIGH",
-                "rationale", "proyeccion del agente");
+    /** Drena el outbox y devuelve lo que se le entregó a AI Forecasting, en orden. */
+    private List<AiForecastingClient.ShiftUpdated> drainShiftUpdates() {
+        org.mockito.Mockito.clearInvocations(aiForecasting);
+        shiftRelay().drainOnce();
+        ArgumentCaptor<AiForecastingClient.ShiftUpdated> captor =
+                ArgumentCaptor.forClass(AiForecastingClient.ShiftUpdated.class);
+        verify(aiForecasting, org.mockito.Mockito.atLeast(0)).shiftUpdated(captor.capture());
+        return captor.getAllValues();
     }
 
-    private OutboxEvent rotationSuggestedInOutbox(String eventId, Long candidateId) {
-        return new OutboxEvent(eventId, ForecastingEventFactory.ROTATION_SUGGESTED,
-                OutboxEvent.SCHEMA_VERSION, ORG, "assessment-sg",
-                Instant.now().truncatedTo(ChronoUnit.MICROS), "corr-" + eventId, "cause-" + eventId,
-                rotationPayload(candidateId), null);
+    private static AiForecastingClient.ShiftUpdated last(List<AiForecastingClient.ShiftUpdated> sent, String session) {
+        return sent.stream().filter(s -> session.equals(s.sessionId())).reduce((a, b) -> b).orElseThrow();
     }
 
     // ── El relay del outbox de Personal Dosimetry ────────────────────────────
@@ -625,16 +618,6 @@ class OccupationalHealthApiIntegrationTest {
                         .content("{\"jobPositionId\":" + positionId + ",\"plantZoneId\":" + zoneId
                                 + ",\"exposureSessionId\":\"" + exposureSessionId + "\"}"))
                 .andExpect(status().isCreated());
-    }
-
-    /** Deja a AI Forecasting siguiendo la sesión, como si hubiera llegado por su inbox. */
-    private void seedForecastingSnapshot(Long worker, String sessionId, String zoneId,
-                                         Long positionId) {
-        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
-        forecastingSnapshots.handle(new UpsertExposureSnapshotCommand(
-                "snap-" + sessionId, null, ORG, worker, sessionId, zoneId, positionId,
-                new BigDecimal("1000"), new BigDecimal("12000"),
-                now.minus(4, ChronoUnit.HOURS), now.plus(4, ChronoUnit.HOURS), now));
     }
 
     @Test

@@ -6,3 +6,4 @@ target/
 docker-compose.yml
 deploy/
 **/*.md
+services/*/target/

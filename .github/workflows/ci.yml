@@ -43,3 +43,28 @@ jobs:
 
       - name: Verificar que la imagen Docker se construye
         run: docker build -t emsafe-backend:ci .
+
+  # Los microservicios (2026-11-29) son proyectos Maven independientes: cada uno con sus
+  # tests y su imagen. Se prueban por separado para que un fallo diga de quién es.
+  services:
+    name: Microservicio ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [ingestion, ai-forecasting]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Compilar y probar
+        run: mvn -B -f services/${{ matrix.service }}/pom.xml clean package
+
+      - name: Verificar que la imagen Docker se construye
+        run: docker build -t emsafe-${{ matrix.service }}:ci services/${{ matrix.service }}
