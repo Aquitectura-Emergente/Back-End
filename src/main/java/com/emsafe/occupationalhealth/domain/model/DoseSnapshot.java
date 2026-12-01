@@ -37,7 +37,7 @@ public class DoseSnapshot {
     @Column(name = "dose_limit", precision = 12, scale = 4)
     private BigDecimal limit;
 
-    @Column(name = "dose_percentage", precision = 6, scale = 2)
+    @Column(name = "dose_percentage", precision = 10, scale = 2)
     private BigDecimal percentage;
 
     /**
