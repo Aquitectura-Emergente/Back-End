@@ -15,9 +15,10 @@ public interface OccupationalHealthGateway {
                     String correlationId, String causationId) {
     }
 
+    /** {@code sessionId}: la jornada evaluada; nulo en los eventos del outbox anteriores al 2026-12-01. */
     record RotationSuggestedMessage(Envelope envelope, String suggestionId, Long workerId,
                                     List<Long> candidateWorkerIds, LocalDateTime projectedExceedanceAt,
-                                    String criticality, String rationale) {
+                                    String criticality, String rationale, String sessionId) {
     }
 
     void rotationSuggested(RotationSuggestedMessage message);

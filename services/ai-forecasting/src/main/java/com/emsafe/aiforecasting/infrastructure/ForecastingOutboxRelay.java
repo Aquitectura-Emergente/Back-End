@@ -157,7 +157,8 @@ public class ForecastingOutboxRelay {
                 numbers(payload.get("candidateWorkerIds")),
                 dateTime(payload.get("projectedExceedanceAt")),
                 text(payload.get("criticality")),
-                text(payload.get("rationale")));
+                text(payload.get("rationale")),
+                text(payload.get("sessionId")));
     }
 
     private static String text(Object value) {
