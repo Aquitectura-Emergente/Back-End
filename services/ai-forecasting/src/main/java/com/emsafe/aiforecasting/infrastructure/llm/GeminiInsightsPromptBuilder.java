@@ -8,6 +8,8 @@ import com.emsafe.aiforecasting.domain.model.AnalyticsSummary.WeekStats;
 import com.emsafe.aiforecasting.domain.model.AnalyticsSummary.WorkerStats;
 import com.emsafe.aiforecasting.domain.model.Decimals;
 import com.emsafe.aiforecasting.domain.model.PeriodInsights;
+import com.emsafe.aiforecasting.domain.model.RecommendationType;
+import com.emsafe.aiforecasting.domain.services.InsightsText;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -19,7 +21,8 @@ import java.util.Map;
 
 /**
  * Prompt del "Análisis con IA" del periodo. Solo lleva datos agregados del resumen: conteos,
- * porcentajes, índices en µT·s, semanas ISO y horas. Operarios y puestos van con seudónimos de
+ * porcentajes, índices en µT·s, semanas (como rango de fechas) y horas. Los formatos son los del PDF del
+ * reporte de cumplimiento (ver {@link InsightsText}). Operarios y puestos van con seudónimos de
  * {@link InsightsPseudonyms}; nunca IDs de organización, operario, puesto, sesión o evaluación,
  * nombres ni emails.
  */
@@ -39,7 +42,10 @@ final class GeminiInsightsPromptBuilder {
             4. Sugiere acciones preventivas concretas y justificadas por los datos: rotación, pausas, revisar \
             el puesto o el blindaje, reprogramar tareas, capacitación.
             5. El análisis es consultivo: la decisión es del SSO. No digas que ya se tomó ninguna acción.
-            6. Copia las cifras exactamente como se dan, con su separador de miles (por ejemplo 396,819 µT·s o 12,117 %%), y escribe la unidad como µT·s.
+            6. Copia las cifras exactamente como se dan, con su separador de miles (por ejemplo 396,819 µT·s o 12,117 %%), y escribe la unidad como µT·s. \
+            Escribe las fechas como dd/MM/yyyy y las semanas como el rango que se te da (por ejemplo 16–22/11/2026), \
+            la criticidad en español y en minúscula ("alta", "crítica") y los porcentajes sin decimales sobrantes ("90 %%"). \
+            Usa solo texto: sin emojis ni Markdown.
             7. Responde ÚNICAMENTE con un objeto JSON con esta forma:
             {"resumen": "2 o 3 frases",
              "hallazgos": [{"texto": "...", "nivel": "INFO|ATENCION|CRITICO"}],
@@ -82,20 +88,21 @@ final class GeminiInsightsPromptBuilder {
     static String build(AnalyticsSummary s, InsightsPseudonyms names) {
         Totals t = s.totals();
         ZoneId zone = ZoneId.of(s.zone());
-        DateTimeFormatter time = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(zone);
+        DateTimeFormatter time = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm").withZone(zone);
         StringBuilder sb = new StringBuilder()
-                .append("Periodo: del ").append(s.from()).append(" al ").append(s.to()).append(" (")
+                .append("Periodo: del ").append(InsightsText.date(s.from())).append(" al ")
+                .append(InsightsText.date(s.to())).append(" (")
                 .append(ChronoUnit.DAYS.between(s.from(), s.to()) + 1).append(" días, zona ").append(s.zone())
                 .append(").\n\n")
                 .append("Totales de jornadas cerradas (dato medido):\n")
                 .append("- Jornadas cerradas: ").append(t.closedSessions()).append("; operarios: ").append(t.workers())
                 .append('\n')
                 .append("- Sobre la advertencia: ").append(t.sessionsAboveWarning()).append('\n')
-                .append("- Cerca del límite (índice final ≥ ").append(Decimals.percent(t.nearLimitRatio()))
-                .append(" % del límite, incluye las que lo superaron): ").append(t.sessionsNearLimit())
-                .append(" (").append(pct(t.sessionsNearLimitPct())).append(" % de las jornadas)\n")
+                .append("- Cerca del límite (índice final ≥ ").append(InsightsText.ratio(t.nearLimitRatio()))
+                .append(" del límite, incluye las que lo superaron): ").append(t.sessionsNearLimit())
+                .append(" (").append(InsightsText.percent(t.sessionsNearLimitPct())).append(" de las jornadas)\n")
                 .append("- Superaron el límite: ").append(t.sessionsExceeded()).append(" (")
-                .append(pct(t.sessionsExceededPct())).append(" % de las jornadas)\n")
+                .append(InsightsText.percent(t.sessionsExceededPct())).append(" de las jornadas)\n")
                 .append("- Con cobertura incompleta del dosímetro: ").append(t.incompleteCoverageSessions())
                 .append("\n\n");
 
@@ -109,11 +116,11 @@ final class GeminiInsightsPromptBuilder {
                     .append("; ").append(w.sessionsNearLimit()).append("; ").append(w.sessionsExceeded()).append('\n');
         }
 
-        sb.append("\nTendencia por semana ISO (jornadas; índice final promedio; máximo; cerca del límite; ")
+        sb.append("\nTendencia por semana, de lunes a domingo (jornadas; índice final promedio; máximo; cerca del límite; ")
                 .append("superaron el límite):\n");
         if (s.weeklyTrend().isEmpty()) sb.append("- (sin datos)\n");
         for (WeekStats w : s.weeklyTrend()) {
-            sb.append("- ").append(w.isoWeek()).append(": ").append(w.sessions()).append("; ")
+            sb.append("- ").append(InsightsText.week(w.weekStart())).append(": ").append(w.sessions()).append("; ")
                     .append(index(w.avgFinalIndex())).append("; ").append(index(w.maxFinalIndex())).append("; ")
                     .append(w.sessionsNearLimit()).append("; ").append(w.sessionsExceeded()).append('\n');
         }
@@ -126,11 +133,12 @@ final class GeminiInsightsPromptBuilder {
                     .append(" µT·s\n");
         }
 
-        sb.append("\nProyecciones actuales de jornadas abiertas con criticidad HIGH o CRITICAL (estimación ")
+        sb.append("\nProyecciones actuales de jornadas abiertas con criticidad alta o crítica (estimación ")
                 .append("preventiva, no dato medido):\n");
         if (s.projectedCriticalWorkers().isEmpty()) sb.append("- (ninguna)\n");
         for (ProjectedCritical p : s.projectedCriticalWorkers()) {
-            sb.append("- ").append(names.worker(p.workerId())).append(": ").append(p.criticality())
+            sb.append("- ").append(names.worker(p.workerId())).append(": ")
+                    .append(InsightsText.criticality(p.criticality()))
                     .append("; índice actual ").append(ratio(current(p))).append(" del límite; proyección al fin ")
                     .append("del turno ").append(ratio(p.projectedRatio())).append(" del límite; excedencia estimada ")
                     .append(p.estimatedExceedanceAt() == null ? "no se proyecta" : time.format(p.estimatedExceedanceAt()))
@@ -138,7 +146,8 @@ final class GeminiInsightsPromptBuilder {
             if (p.recommendationType() == null) {
                 sb.append("ninguna");
             } else {
-                sb.append(p.recommendationType());
+                sb.append(p.recommendationType() == RecommendationType.ROTATION ? "rotación"
+                        : "reprogramar la tarea");
                 if (p.targetWorkerId() != null) {
                     sb.append(" con ").append(names.worker(p.targetWorkerId()));
                 }
@@ -181,7 +190,4 @@ final class GeminiInsightsPromptBuilder {
         return format.format(value);
     }
 
-    private static String pct(BigDecimal value) {
-        return value == null ? "0.00" : value.setScale(2, RoundingMode.HALF_UP).toPlainString();
-    }
 }

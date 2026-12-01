@@ -87,7 +87,8 @@ class TriggerAssessmentHandlerTest {
         assertThat(e.isPending()).isTrue();
         // Cuerpo plano igual a RotationSuggestedInput de Occupational Health.
         assertThat(e.payload()).containsOnlyKeys("organizationId", "workerId", "suggestionId",
-                "candidateWorkerIds", "projectedExceedanceAt", "criticality", "rationale");
+                "candidateWorkerIds", "projectedExceedanceAt", "criticality", "rationale", "sessionId");
+        assertThat(e.payload()).containsEntry("sessionId", "S-101");
         assertThat(e.payload())
                 .containsEntry("organizationId", ORG)
                 .containsEntry("workerId", 101L)

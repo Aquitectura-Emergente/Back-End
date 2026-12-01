@@ -66,7 +66,7 @@ class AiForecastingApiIntegrationTest {
     record OccupationalHealthRotationSuggestedInput(Long organizationId, Long workerId, String suggestionId,
                                                     List<Long> candidateWorkerIds,
                                                     LocalDateTime projectedExceedanceAt, String criticality,
-                                                    String rationale) {
+                                                    String rationale, String sessionId) {
     }
 
     @Autowired private MockMvc mvc;
@@ -415,6 +415,7 @@ class AiForecastingApiIntegrationTest {
         assertThat(input.projectedExceedanceAt()).isEqualTo(LocalDateTime.parse("2026-11-10T14:40:00"));
         assertThat(input.criticality()).isEqualTo("HIGH");
         assertThat(input.rationale()).isNotBlank().contains(String.valueOf(w101));
+        assertThat(input.sessionId()).as("la jornada evaluada, para el reporte de cumplimiento").isNotBlank();
 
         List<Object> risk = JsonPath.read(body,
                 "$.data.content[?(@.aggregateId == '" + id + "' && @.eventType == 'PredictiveRiskDetected')]"

@@ -54,6 +54,8 @@ public class ExposureSessionClosedEventHandler {
                 event.methodId(), event.limit()));
         record.setCoverage(event.coverage());
         record.setFinalizedAt(event.finalizedAt());
+        // Un reproceso sin endedAt (emisor antiguo) no borra el que ya se conocía.
+        if (event.endedAt() != null) record.setEndedAt(event.endedAt());
         closedSessions.save(record);
 
         closeShiftOf(organizationId, event);

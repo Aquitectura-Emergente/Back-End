@@ -17,6 +17,8 @@ public record ExposureSessionClosedInput(
         BigDecimal limit,
         String methodId,
         String coverage,
-        @NotNull(message = "finalizedAt is required") LocalDateTime finalizedAt
+        @NotNull(message = "finalizedAt is required") LocalDateTime finalizedAt,
+        /** Fin real de la jornada (UTC). Opcional: sin él la jornada se fecha por finalizedAt. */
+        LocalDateTime endedAt
 ) {
 }

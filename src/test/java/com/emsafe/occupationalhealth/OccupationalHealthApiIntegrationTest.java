@@ -405,6 +405,8 @@ class OccupationalHealthApiIntegrationTest {
         List<MitigationAction> open = actions.findOpenByWorker(ORG, workerId);
         assertEquals(1, open.size(), "el reintento con el mismo eventId no abre otra propuesta");
         assertEquals(MitigationType.ROTATION, open.get(0).getType());
+        assertEquals("S-AF-EVALUADA", open.get(0).getTrigger().getSourceSessionId(),
+                "la medida cuelga de la jornada que evaluó AI Forecasting, no del turno de ahora");
         assertEquals(MitigationOrigin.AI_SUGGESTION, open.get(0).getOrigin());
     }
 
@@ -424,7 +426,8 @@ class OccupationalHealthApiIntegrationTest {
                 {"envelope":{"eventId":"%s","schemaVersion":1,"organizationId":%d,
                              "occurredAt":"%s","correlationId":"corr-%s","causationId":"cause-%s"},
                  "suggestionId":"assessment-sg","workerId":%d,"candidateWorkerIds":[%d],
-                 "projectedExceedanceAt":"%s","criticality":"HIGH","rationale":"proyeccion del agente"}
+                 "projectedExceedanceAt":"%s","criticality":"HIGH","rationale":"proyeccion del agente",
+                 "sessionId":"S-AF-EVALUADA"}
                 """.formatted(eventId, ORG, LocalDateTime.now().withNano(0), eventId, eventId, workerId,
                 candidateId, LocalDateTime.now().plusHours(2).withNano(0));
     }
@@ -473,6 +476,8 @@ class OccupationalHealthApiIntegrationTest {
         assertEquals(MitigationState.PROPOSED, proposal.getState());
         assertEquals(MitigationOrigin.LIMIT_EXCEEDED, proposal.getOrigin());
         assertTrue(proposal.hasPendingTarget(), "la excedencia no dice a donde llevarlo");
+        assertEquals("sess-dose", proposal.getTrigger().getSourceSessionId(),
+                "la medida recuerda su jornada: es el enlace con la fila del reporte");
 
         var dose = proposal.getAffectedWorkers().get(0).getDoseAtDecision();
         assertEquals(0, dose.getValue().compareTo(new BigDecimal("900")));
@@ -508,6 +513,11 @@ class OccupationalHealthApiIntegrationTest {
         assertEquals("98.50% (completa)", record.getCoverage(),
                 "porcentaje y completitud en el unico campo de texto del destino");
         assertNotNull(record.getFinalizedAt());
+        // 23:30 UTC del 10 son las 18:30 del 10 en Lima: esa es la fecha de la fila,
+        // no la de la conciliación (hoy).
+        assertEquals(LocalDateTime.of(2026, 11, 10, 23, 30), record.getEndedAt());
+        assertEquals(java.time.LocalDate.of(2026, 11, 10), record.shiftDate());
+        assertFalse(record.hasIncompleteCoverage(), "«(completa)» no es cobertura incompleta");
 
         // El turno vinculado a esa jornada queda cerrado.
         assertTrue(shifts.findActiveByWorker(ORG, workerId).isEmpty());
@@ -531,6 +541,7 @@ class OccupationalHealthApiIntegrationTest {
         var record = closedSessions.findByOrganizationIdAndSessionId(ORG, "sess-dose").orElseThrow();
         assertNotNull(record.getFinalizedAt(), "se usa el occurredAt del evento");
         assertEquals("98.50% (incompleta)", record.getCoverage());
+        assertTrue(record.hasIncompleteCoverage());
     }
 
     /**
@@ -569,6 +580,7 @@ class OccupationalHealthApiIntegrationTest {
                 Map.entry("coverageComplete", coverageComplete),
                 Map.entry("finalizedBy", 1L),
                 Map.entry("finalizedAt", Instant.now().truncatedTo(ChronoUnit.MICROS)),
+                Map.entry("endedAt", Instant.parse("2026-11-10T23:30:00Z")),
                 Map.entry("methodId", "MAGNETIC_TIME_INDEX_V1"),
                 Map.entry("unit", "uT*s"));
     }
@@ -807,6 +819,10 @@ class OccupationalHealthApiIntegrationTest {
                         .filter(a -> a.getState() == MitigationState.NOT_VIABLE)
                         .count(),
                 "y la sugerencia original queda cerrada como no viable");
+        // Sin sessionId en el mensaje (emisor antiguo), la del turno activo; y la
+        // reprogramación hereda la jornada de la rotación que no fue viable.
+        assertTrue(all.stream().allMatch(a -> "sess-it".equals(a.getTrigger().getSourceSessionId())),
+                "las dos medidas son de la jornada sess-it");
     }
 
     // ── Reportes de cumplimiento ─────────────────────────────────────────────
@@ -938,6 +954,141 @@ class OccupationalHealthApiIntegrationTest {
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.message").value(
                         org.hamcrest.Matchers.containsString("RF32")));
+    }
+
+    // ── Anexo de IA del reporte ──────────────────────────────────────────────
+
+    private String workerReportBody() {
+        return "{\"scope\":\"WORKER\",\"workerId\":" + workerId
+                + ",\"from\":\"" + LocalDate.now().minusDays(1)
+                + "\",\"to\":\"" + LocalDate.now().plusDays(1) + "\"}";
+    }
+
+    private static String pdfText(byte[] pdf, int page) throws Exception {
+        return com.lowagie.text.pdf.parser.PdfTextExtractor.class
+                .getDeclaredConstructor(com.lowagie.text.pdf.PdfReader.class)
+                .newInstance(new com.lowagie.text.pdf.PdfReader(pdf)).getTextFromPage(page);
+    }
+
+    @Test
+    @WithMockUser(username = SSO_EMAIL, roles = {"SSO_RESPONSIBLE"})
+    @DisplayName("si AI Forecasting no responde, el reporte se emite igual con la nota de no disponible")
+    void reportIsIssuedWhenTheAiIsDown() throws Exception {
+        seedClosedSession("sess-report-ai-down", "600");
+        when(aiForecasting.enabled()).thenReturn(true);
+        when(aiForecasting.periodInsights(org.mockito.ArgumentMatchers.eq(ORG), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq("America/Lima")))
+                .thenThrow(new AiForecastingClient.DeliveryException(0, "AI Forecasting unreachable", null));
+
+        MvcResult created = mvc.perform(post(API + "/compliance-reports")
+                        .contentType(MediaType.APPLICATION_JSON).content(workerReportBody()))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.evidenceVerified").value(true))
+                .andExpect(jsonPath("$.data.aiAnnex.status").value("UNAVAILABLE"))
+                .andExpect(jsonPath("$.data.aiAnnex.note")
+                        .value("Análisis con IA no disponible al momento de la emisión"))
+                .andExpect(jsonPath("$.data.aiAnnex.contentVerified").value(true))
+                .andReturn();
+
+        byte[] pdf = mvc.perform(get(API + "/compliance-reports/" + idOf(created) + "/export"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+        assertTrue(pdfText(pdf, 2).contains("Análisis con IA no disponible al momento de la emisión"));
+    }
+
+    @Test
+    @WithMockUser(username = SSO_EMAIL, roles = {"SSO_RESPONSIBLE"})
+    @DisplayName("el anexo se guarda recortado al trabajador y cada exportación muestra el mismo texto")
+    void aiAnnexIsStoredScopedToTheWorkerAndNotFetchedAgain() throws Exception {
+        seedClosedSession("sess-report-ai-ok", "600");
+        Long otherId = workerId + 1000;
+        when(aiForecasting.enabled()).thenReturn(true);
+        when(aiForecasting.periodInsights(org.mockito.ArgumentMatchers.eq(ORG), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(java.util.Optional.of(new AiForecastingClient.PeriodInsights(ORG, "FALLBACK", null,
+                        java.time.Instant.parse("2026-11-30T20:00:00.123456789Z"),
+                        "Análisis generado con reglas automáticas (IA no disponible).",
+                        "El operario #" + workerId + " y el operario #" + otherId + " concentraron la exposición.",
+                        List.of(new AiForecastingClient.Hallazgo("El operario #" + workerId + " superó la advertencia.",
+                                        "ATENCION"),
+                                new AiForecastingClient.Hallazgo("El operario #" + otherId + " superó el límite.",
+                                        "CRITICO")),
+                        List.of(new AiForecastingClient.Recomendacion("Rotar al operario #" + otherId, "Excedencia",
+                                        "ALTA", List.of(otherId)),
+                                new AiForecastingClient.Recomendacion("Vigilar su exposición", "Advertencia",
+                                        "MEDIA", List.of(workerId))),
+                        "Cobertura completa.")));
+
+        MvcResult created = mvc.perform(post(API + "/compliance-reports")
+                        .contentType(MediaType.APPLICATION_JSON).content(workerReportBody()))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.aiAnnex.status").value("AVAILABLE"))
+                .andExpect(jsonPath("$.data.aiAnnex.label").value("Reglas automáticas"))
+                .andExpect(jsonPath("$.data.aiAnnex.summary").value("El operario #" + workerId
+                        + " y el [otro operario] concentraron la exposición."))
+                .andExpect(jsonPath("$.data.aiAnnex.findings.length()").value(1))
+                .andExpect(jsonPath("$.data.aiAnnex.findings[0].level").value("ATENCION"))
+                .andExpect(jsonPath("$.data.aiAnnex.recommendations.length()").value(1))
+                .andExpect(jsonPath("$.data.aiAnnex.recommendations[0].priority").value("MEDIA"))
+                .andExpect(jsonPath("$.data.aiAnnex.contentVerified").value(true))
+                .andExpect(jsonPath("$.data.evidenceVerified").value(true))
+                .andReturn();
+        String id = idOf(created);
+
+        // Releer de la base: la huella sigue verificando (microsegundos, JSON) y el texto es el mismo.
+        mvc.perform(get(API + "/compliance-reports/" + id))
+                .andExpect(jsonPath("$.data.aiAnnex.contentVerified").value(true))
+                .andExpect(jsonPath("$.data.aiAnnex.findings[0].text")
+                        .value("El operario #" + workerId + " superó la advertencia."));
+
+        byte[] first = mvc.perform(get(API + "/compliance-reports/" + id + "/export"))
+                .andReturn().getResponse().getContentAsByteArray();
+        byte[] second = mvc.perform(get(API + "/compliance-reports/" + id + "/export"))
+                .andReturn().getResponse().getContentAsByteArray();
+        assertArrayEquals(first, second, "cada exportación entrega el mismo documento");
+        String annexPage = pdfText(first, 2);
+        assertTrue(annexPage.contains("Reglas automáticas"));
+        assertFalse(annexPage.contains("operario #" + otherId), "el PDF no nombra a otros operarios");
+
+        // Una sola llamada: la exportación no vuelve a pedir el análisis.
+        verify(aiForecasting, org.mockito.Mockito.times(1)).periodInsights(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    @WithMockUser(username = SSO_EMAIL, roles = {"SSO_RESPONSIBLE"})
+    @DisplayName("el anexo de un reporte por zona no lleva hallazgos ni recomendaciones individuales")
+    void zoneReportAnnexCarriesNoIndividualData() throws Exception {
+        when(aiForecasting.enabled()).thenReturn(true);
+        when(aiForecasting.periodInsights(org.mockito.ArgumentMatchers.eq(ORG), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(java.util.Optional.of(new AiForecastingClient.PeriodInsights(ORG, "LLM", "gemini-x",
+                        java.time.Instant.parse("2026-11-30T20:00:00Z"), "Análisis generado por IA (Gemini).",
+                        "El operario #" + workerId + " lideró la exposición; 2 jornadas cerca del límite.",
+                        List.of(new AiForecastingClient.Hallazgo("El operario #" + workerId + " superó el límite.",
+                                        "CRITICO"),
+                                new AiForecastingClient.Hallazgo("El 20 % de las jornadas estuvo cerca del límite.",
+                                        "ATENCION")),
+                        List.of(new AiForecastingClient.Recomendacion("Rotar al operario", "x", "ALTA",
+                                        List.of(workerId)),
+                                new AiForecastingClient.Recomendacion("Revisar el blindaje de la nave", "y", "MEDIA",
+                                        List.of())),
+                        null)));
+
+        mvc.perform(post(API + "/compliance-reports")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"scope\":\"PLANT_ZONE\",\"from\":\""
+                                + LocalDate.now().minusDays(1) + "\",\"to\":\""
+                                + LocalDate.now().plusDays(1) + "\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.aiAnnex.label").value("IA (Gemini)"))
+                .andExpect(jsonPath("$.data.aiAnnex.summary")
+                        .value("El [operario] lideró la exposición; 2 jornadas cerca del límite."))
+                .andExpect(jsonPath("$.data.aiAnnex.findings.length()").value(1))
+                .andExpect(jsonPath("$.data.aiAnnex.findings[0].level").value("ATENCION"))
+                .andExpect(jsonPath("$.data.aiAnnex.recommendations.length()").value(1))
+                .andExpect(jsonPath("$.data.aiAnnex.recommendations[0].action")
+                        .value("Revisar el blindaje de la nave"));
     }
 
     // ── Ayudas ───────────────────────────────────────────────────────────────

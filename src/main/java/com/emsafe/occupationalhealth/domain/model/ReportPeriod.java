@@ -26,6 +26,12 @@ public class ReportPeriod {
     /** Un año bisiesto completo. */
     public static final long MAX_DAYS = 366;
 
+    /**
+     * Zona en la que se leen los días del período y se fechan las jornadas.
+     * Las plantas de EMSafe están en Perú; las fechas se guardan en UTC.
+     */
+    public static final java.time.ZoneId REPORT_ZONE = java.time.ZoneId.of("America/Lima");
+
     @Column(name = "period_from", nullable = false)
     private LocalDate from;
 
@@ -63,6 +69,18 @@ public class ReportPeriod {
 
     public java.time.LocalDateTime endOfPeriod() {
         return to.plusDays(1).atStartOfDay().minusNanos(1);
+    }
+
+    /** Primer instante del período (00:00 de Lima de `from`), en UTC. */
+    public java.time.LocalDateTime startOfPeriodUtc() {
+        return from.atStartOfDay(REPORT_ZONE)
+                .withZoneSameInstant(java.time.ZoneOffset.UTC).toLocalDateTime();
+    }
+
+    /** Último instante del período (fin del día `to` en Lima), en UTC. */
+    public java.time.LocalDateTime endOfPeriodUtc() {
+        return to.plusDays(1).atStartOfDay(REPORT_ZONE)
+                .withZoneSameInstant(java.time.ZoneOffset.UTC).toLocalDateTime().minusNanos(1);
     }
 
     @Override

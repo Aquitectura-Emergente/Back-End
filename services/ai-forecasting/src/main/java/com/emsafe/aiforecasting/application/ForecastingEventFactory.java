@@ -52,6 +52,9 @@ public class ForecastingEventFactory {
         payload.put("projectedExceedanceAt", utcLocalDateTime(a.getProjection().estimatedExceedanceAt()));
         payload.put("criticality", a.getCriticality().name());
         payload.put("rationale", a.getRedaction().map(n -> n.text()).orElse(r.reason()));
+        // La jornada evaluada: Occupational Health enlaza con ella la medida en el reporte de
+        // cumplimiento. Campo nuevo (2026-12-01), opcional para el receptor.
+        payload.put("sessionId", a.getSessionId());
         return payload;
     }
 

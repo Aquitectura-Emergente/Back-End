@@ -35,34 +35,35 @@ class InsightsFallbackPolicyTest {
         assertThat(i.zone()).isEqualTo("America/Lima");
 
         assertThat(i.summary())
-                .contains("2026-11-02").contains("2026-11-22")
+                .contains("02/11/2026").contains("22/11/2026")
                 .contains("30 jornadas de 3 operarios")
-                .contains("3 (10.00 %)").contains("90.00 % del límite").contains("1 (3.33 %)")
-                .contains("2 operarios con proyección HIGH o CRITICAL").contains("1 CRITICAL");
+                .contains("3 (10 %)").contains("al 90 % del límite").contains("1 (3.3 %)")
+                .contains("2 operarios con proyección alta o crítica").contains("(1 crítica)");
 
         assertThat(i.findings()).extracting(Finding::level).containsExactly(
                 FindingLevel.CRITICO, FindingLevel.CRITICO,
                 FindingLevel.ATENCION, FindingLevel.ATENCION, FindingLevel.ATENCION, FindingLevel.ATENCION,
                 FindingLevel.INFO);
         List<String> texts = i.findings().stream().map(Finding::text).toList();
-        assertThat(texts.get(0)).contains("1 jornada superó el límite").contains("3.33 %").contains("" + W1);
-        assertThat(texts.get(1)).contains("CRITICAL").contains("jornada abierta del operario #" + W2);
-        assertThat(texts.get(2)).contains("HIGH").contains("" + W4);
-        assertThat(texts.get(3)).contains("2 jornadas terminaron entre el 90.00 % y el 100 %");
+        assertThat(texts.get(0)).contains("1 jornada superó el límite").contains("(3.3 %)").contains("" + W1);
+        assertThat(texts.get(1)).startsWith("Proyección crítica").contains("jornada abierta del operario #" + W2);
+        assertThat(texts.get(2)).startsWith("Proyección alta").contains("" + W4);
+        assertThat(texts.get(3)).contains("2 jornadas terminaron entre el 90 % y el 100 %");
         assertThat(texts.get(4)).contains("operario #" + W1 + " (5)").doesNotContain("" + W2);
-        assertThat(texts.get(5)).contains("6000").contains("2026-W45").contains("7800").contains("2026-W47")
-                .contains("al alza");
-        assertThat(texts.get(6)).contains(POSITION_NAME).contains("9800").contains("12360");
+        assertThat(texts.get(5)).isEqualTo("El índice final promedio semanal pasó de 6,000 µT·s (semana del "
+                + "02–08/11/2026) a 7,800 µT·s (semana del 16–22/11/2026): tendencia al alza.");
+        assertThat(texts.get(6)).contains(POSITION_NAME).contains("9,800 µT·s").contains("12,360 µT·s");
 
         List<Recommendation> recs = i.recommendations();
         assertThat(recs).extracting(Recommendation::priority).containsExactly(
                 InsightPriority.ALTA, InsightPriority.ALTA, InsightPriority.ALTA,
                 InsightPriority.MEDIA, InsightPriority.MEDIA, InsightPriority.MEDIA, InsightPriority.BAJA);
         assertThat(recs.get(0).action()).contains("Reprogramar").contains("" + W2);
-        assertThat(recs.get(0).reason()).contains("CRITICAL").contains("182.43 %").contains("11:47 (America/Lima)");
+        assertThat(recs.get(0).reason()).isEqualTo("Proyección crítica: 182 % del límite al fin del turno; "
+                + "excedencia estimada a las 11:47 (hora de Lima).");
         assertThat(recs.get(0).workerIds()).containsExactly(W2);
         assertThat(recs.get(1).action()).contains("Rotar").contains("" + W4).contains("" + W3);
-        assertThat(recs.get(1).reason()).contains("120.00 %").doesNotContain("excedencia");
+        assertThat(recs.get(1).reason()).startsWith("Proyección alta: 120 % del límite").doesNotContain("excedencia");
         assertThat(recs.get(1).workerIds()).containsExactly(W4, W3);
         assertThat(recs.get(2).action()).startsWith("Revisar con el operario #" + W1).contains("blindaje");
         assertThat(recs.get(2).workerIds()).containsExactly(W1);
@@ -77,6 +78,11 @@ class InsightsFallbackPolicyTest {
 
         assertThat(i.dataQuality()).contains("2 de 30 jornadas tienen cobertura incompleta")
                 .doesNotContain("Pocos datos");
+
+        // Formatos del PDF del reporte de cumplimiento, que guarda estos textos tal cual.
+        String all = i.summary() + texts + recs.stream().map(r -> r.action() + r.reason()).toList() + i.dataQuality();
+        assertThat(all).doesNotContain("uT").doesNotContain("HIGH").doesNotContain("CRITICAL")
+                .doesNotContain("-W4").doesNotContain("2026-11").doesNotContain(".00 %");
     }
 
     @Test
@@ -86,7 +92,7 @@ class InsightsFallbackPolicyTest {
         PeriodInsights i = policy.analyze(rich(), names, NOW);
 
         List<String> texts = i.findings().stream().map(Finding::text).toList();
-        assertThat(texts.get(0)).endsWith("(3.33 %): Carlos Rojas.");
+        assertThat(texts.get(0)).endsWith("(3.3 %): Carlos Rojas.");
         assertThat(texts.get(1)).contains("jornada abierta de Lucía Mendoza");
         assertThat(texts.get(4)).contains("Carlos Rojas (5)");
         assertThat(i.recommendations().get(0).action()).startsWith("Reprogramar las tareas restantes de Lucía Mendoza");
@@ -115,7 +121,7 @@ class InsightsFallbackPolicyTest {
         PeriodInsights i = policy.analyze(empty(), NOW);
 
         assertThat(i.summary()).contains("no hay jornadas cerradas")
-                .contains("no hay operarios con proyección HIGH o CRITICAL");
+                .contains("no hay operarios con proyección alta o crítica");
         assertThat(i.findings()).singleElement().extracting(Finding::level).isEqualTo(FindingLevel.INFO);
         assertThat(i.recommendations()).singleElement().satisfies(r -> {
             assertThat(r.priority()).isEqualTo(InsightPriority.BAJA);

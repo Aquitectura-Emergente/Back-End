@@ -25,7 +25,9 @@ public class AiForecastingIntegrationConfiguration {
     @Bean
     @ConditionalOnMissingBean
     AiForecastingClient aiForecastingClient(@Value("${emsafe.ai-forecasting.url:}") String url, JwtUtil jwt,
-                                            RestClient.Builder restClients) {
+                                            RestClient.Builder restClients,
+                                            @Value("${emsafe.ai-forecasting.insights-timeout-ms:45000}")
+                                            int insightsTimeoutMs) {
         if (url == null || url.isBlank()) {
             log.info("AI Forecasting: no URL configured (emsafe.ai-forecasting.url); its events are not delivered");
             return AiForecastingClient.disabled();
@@ -35,8 +37,17 @@ public class AiForecastingIntegrationConfiguration {
         factory.setConnectTimeout(10_000);
         // Largo a propósito: si el servicio escaló a cero, la primera petición lo despierta.
         factory.setReadTimeout(90_000);
+        // El análisis del periodo para el anexo del reporte: hay un SSO esperando. AI Forecasting corta
+        // a Gemini a los 30 s y responde con reglas, así que 45 s le dan margen sin dejar colgado el
+        // reporte; si se agota, el reporte sale con la nota de "no disponible".
+        SimpleClientHttpRequestFactory insightsFactory = new SimpleClientHttpRequestFactory();
+        insightsFactory.setConnectTimeout(5_000);
+        insightsFactory.setReadTimeout(insightsTimeoutMs);
         log.info("AI Forecasting: delivering events to {}", base);
         // El builder de Spring Boot trae el ObjectMapper del proyecto: fechas ISO-8601, no números.
-        return new HttpAiForecastingClient(restClients.baseUrl(base).requestFactory(factory).build(), jwt);
+        // clone(): baseUrl y requestFactory modifican el builder, que es un prototipo compartido.
+        return new HttpAiForecastingClient(
+                restClients.clone().baseUrl(base).requestFactory(factory).build(),
+                restClients.clone().baseUrl(base).requestFactory(insightsFactory).build(), jwt);
     }
 }

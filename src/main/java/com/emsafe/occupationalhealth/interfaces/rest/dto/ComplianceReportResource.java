@@ -1,6 +1,7 @@
 package com.emsafe.occupationalhealth.interfaces.rest.dto;
 
 import com.emsafe.occupationalhealth.domain.model.ComplianceReport;
+import com.emsafe.occupationalhealth.domain.model.ReportAiAnnex;
 import com.emsafe.occupationalhealth.domain.model.ReportEntry;
 import com.emsafe.occupationalhealth.domain.model.ReportEntrySource;
 import com.emsafe.occupationalhealth.domain.model.TraceabilityNote;
@@ -16,6 +17,10 @@ import java.util.List;
  * contenido guardado y lo compara con el sellado. Es la comprobación que
  * demuestra que el reporte no se tocó después de emitirse, y viajarla en la
  * respuesta evita que haya que confiar en que alguien la haga.
+ *
+ * `aiAnnex` es el anexo consultivo de IA guardado con el reporte (no viaja en
+ * los reportes anteriores al 2026-12-01). Su huella es independiente del
+ * digest: `aiAnnex.contentVerified` la comprueba aparte.
  */
 public record ComplianceReportResource(
         Long id,
@@ -33,9 +38,14 @@ public record ComplianceReportResource(
         String exportedAt,
         Long generatedBy,
         String generatedAt,
-        List<EntryResource> entries
+        List<EntryResource> entries,
+        AiAnnexResource aiAnnex
 ) {
     public static ComplianceReportResource from(ComplianceReport r) {
+        return from(r, null);
+    }
+
+    public static ComplianceReportResource from(ComplianceReport r, ReportAiAnnex annex) {
         return new ComplianceReportResource(
                 r.getId(),
                 r.getScope().name(),
@@ -52,7 +62,48 @@ public record ComplianceReportResource(
                 r.getExportedAt() != null ? r.getExportedAt().toString() : null,
                 r.getGeneratedBy(),
                 r.getGeneratedAt().toString(),
-                r.getEntries().stream().map(EntryResource::from).toList());
+                r.getEntries().stream().map(EntryResource::from).toList(),
+                AiAnnexResource.from(annex));
+    }
+
+    /**
+     * El anexo de IA. {@code status}: AVAILABLE o UNAVAILABLE (entonces solo
+     * viaja {@code note}). {@code label}: "IA (Gemini)" o "Reglas automáticas".
+     */
+    public record AiAnnexResource(
+            String status,
+            String label,
+            String generatedBy,
+            String model,
+            String generatedAt,
+            String disclaimer,
+            String summary,
+            List<ReportAiAnnex.AnnexFinding> findings,
+            List<ReportAiAnnex.AnnexRecommendation> recommendations,
+            String dataQuality,
+            String note,
+            String contentDigestAlgorithm,
+            String contentDigest,
+            boolean contentVerified
+    ) {
+        static AiAnnexResource from(ReportAiAnnex a) {
+            if (a == null) return null;
+            return new AiAnnexResource(
+                    a.getStatus().name(),
+                    a.isAvailable() ? (a.isLlm() ? "IA (Gemini)" : "Reglas automáticas") : null,
+                    a.getGeneratedBy(),
+                    a.getModel(),
+                    a.getGeneratedAt() != null ? a.getGeneratedAt().toString() + "Z" : null,
+                    a.getDisclaimer(),
+                    a.getSummary(),
+                    a.getFindings(),
+                    a.getRecommendations(),
+                    a.getDataQuality(),
+                    a.getNote(),
+                    a.getContentDigestAlgorithm(),
+                    a.getContentDigest(),
+                    a.verifyContent());
+        }
     }
 
     public record EntryResource(
@@ -72,7 +123,7 @@ public record ComplianceReportResource(
                     DoseSnapshotResource.from(e.getFinalDose()),
                     ZoneAggregateResource.from(e.getZoneAggregate()),
                     e.sourceReferences().stream().map(SourceResource::from).toList(),
-                    e.getTraceNotes().stream().map(TraceabilityNote::getCause).toList());
+                    e.getTraceNotes().stream().map(TraceabilityNote::displayCause).toList());
         }
     }
 

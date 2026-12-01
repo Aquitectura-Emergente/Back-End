@@ -16,14 +16,15 @@ public interface ClosedSessionRecordRepository extends JpaRepository<ClosedSessi
                                                                    String sessionId);
 
     /**
-     * Jornadas de un operario dentro del período. Es la consulta que sostiene la
-     * generación de reportes, y el índice
-     * (organization_id, worker_id, finalized_at) de V14 está para ella.
+     * Jornadas de un operario que TERMINARON dentro del período (instantes UTC).
+     * Es la consulta que sostiene la generación de reportes. Se filtra por el fin
+     * de la jornada y no por su consolidación: una jornada del 30 que se concilia
+     * el 1 es del 30. Sin ended_at (registros viejos) se usa finalized_at.
      */
     @Query("SELECT s FROM ClosedSessionRecord s"
             + " WHERE s.organizationId = :organizationId AND s.workerId = :workerId"
-            + " AND s.finalizedAt BETWEEN :from AND :to"
-            + " ORDER BY s.finalizedAt ASC")
+            + " AND COALESCE(s.endedAt, s.finalizedAt) BETWEEN :from AND :to"
+            + " ORDER BY COALESCE(s.endedAt, s.finalizedAt) ASC")
     List<ClosedSessionRecord> findByWorkerAndPeriod(@Param("organizationId") Long organizationId,
                                                     @Param("workerId") Long workerId,
                                                     @Param("from") LocalDateTime from,

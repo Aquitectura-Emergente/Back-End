@@ -139,16 +139,18 @@ class GeminiInsightsAdapterTest {
         }
         assertThat(prompt)
                 .contains("Operario A: 10; 9,800 µT·s; 12,360 µT·s; 103 %; 5; 2; 1")
-                .contains("Operario B: CRITICAL; índice actual 90.8 % del límite")
-                .contains("182 % del límite").contains("2026-11-22 11:47")
-                .contains("Operario D: HIGH").contains("ROTATION con Operario C")
+                .contains("Periodo: del 02/11/2026 al 22/11/2026")
+                .contains("Operario B: crítica; índice actual 90.8 % del límite")
+                .contains("182 % del límite").contains("22/11/2026 11:47")
+                .contains("Operario D: alta").contains("rotación con Operario C")
+                .contains("(10 % de las jornadas)").doesNotContain("CRITICAL").doesNotContain("-W4")
                 .contains("Puesto A: 10; 9,800 µT·s").contains("Puesto B: 20; 5,500 µT·s")
-                .contains("2026-W47: 10; 7,800; 12,360; 2; 1")
+                .contains("16–22/11/2026: 10; 7,800; 12,360; 2; 1")
                 .contains("Jornadas cerradas: 30; operarios: 3")
                 .contains("Con cobertura incompleta del dosímetro: 2")
                 .contains("Seudónimos válidos de operarios: Operario A, Operario B, Operario C, Operario D.")
                 .doesNotContain("null");
-        assertThat(system).contains("SOLO los datos").contains("No inventes cifras").contains("rotación")
+        assertThat(system).contains("dd/MM/yyyy").contains("sin emojis").contains("SOLO los datos").contains("No inventes cifras").contains("rotación")
                 .contains("blindaje").contains("capacitación").contains("JSON");
         assertThat(JSON.readTree(body).at("/generationConfig/responseMimeType").asText()).isEqualTo("application/json");
         assertThat(JSON.readTree(body).at("/generationConfig/responseSchema/required").toString())

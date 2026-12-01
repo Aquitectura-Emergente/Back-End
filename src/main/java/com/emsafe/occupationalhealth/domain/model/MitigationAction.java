@@ -132,8 +132,9 @@ public class MitigationAction {
                 .priority(notViable.priority)
                 // El trigger NO se copia tal cual: sourceEventId es único por
                 // organización y reutilizarlo rompería el UNIQUE que descarta
-                // duplicados. Se conserva solo el tipo y el instante del hecho.
-                .trigger(MitigationTrigger.manual())
+                // duplicados. Se conserva la jornada, para el reporte de cumplimiento.
+                .trigger(MitigationTrigger.manual(notViable.trigger == null ? null
+                        : notViable.trigger.getSourceSessionId()))
                 .justification("No viable rotation candidate for action #" + notViable.id)
                 .build();
         action.log(null, MitigationState.PROPOSED, null);
