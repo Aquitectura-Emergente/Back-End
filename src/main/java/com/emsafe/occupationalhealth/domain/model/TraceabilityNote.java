@@ -24,8 +24,17 @@ import java.time.LocalDateTime;
 @AllArgsConstructor(access = AccessLevel.PRIVATE)
 public class TraceabilityNote {
 
-    public static final String INCOMPLETE_COVERAGE = "Incomplete coverage reported by dosimetry";
-    public static final String DEFERRED_SYNC = "Reading synchronized after the fact";
+    public static final String INCOMPLETE_COVERAGE = "Cobertura incompleta informada por dosimetría";
+    public static final String DEFERRED_SYNC = "Lectura sincronizada de forma diferida";
+
+    /**
+     * Las causas que se guardaban en inglés hasta el 2026-12-01. Los reportes ya
+     * emitidos son inmutables (regla 7) y su digest incluye ese texto, así que no
+     * se reescriben: el PDF las traduce al dibujarlas con {@link #displayCause()}.
+     */
+    private static final java.util.Map<String, String> LEGACY_CAUSES = java.util.Map.of(
+            "Incomplete coverage reported by dosimetry", INCOMPLETE_COVERAGE,
+            "Reading synchronized after the fact", DEFERRED_SYNC);
 
     @Embedded
     private ShiftInterval interval;
@@ -44,9 +53,23 @@ public class TraceabilityNote {
         return new TraceabilityNote(span, cause.trim());
     }
 
-    /** Nota de cobertura incompleta sobre una jornada ya cerrada. */
+    /** Nota de cobertura incompleta sobre una jornada ya cerrada: «… dosimetría: 98.50% del turno». */
     public static TraceabilityNote forIncompleteCoverage(ClosedSessionRecord session) {
-        return of(session.getFinalizedAt(), null,
-                INCOMPLETE_COVERAGE + " (" + session.getCoverage() + ")");
+        String figure = session.coverageFigure();
+        String cause = (figure == null || figure.isBlank() || "PARTIAL".equalsIgnoreCase(figure))
+                ? INCOMPLETE_COVERAGE
+                : INCOMPLETE_COVERAGE + ": " + figure + " del turno";
+        return of(session.shiftEnd(), null, cause);
+    }
+
+    /** La causa en español, también la de las notas guardadas en inglés antes de la traducción. */
+    public String displayCause() {
+        if (cause == null) return null;
+        for (var legacy : LEGACY_CAUSES.entrySet()) {
+            if (cause.startsWith(legacy.getKey())) {
+                return legacy.getValue() + cause.substring(legacy.getKey().length());
+            }
+        }
+        return cause;
     }
 }

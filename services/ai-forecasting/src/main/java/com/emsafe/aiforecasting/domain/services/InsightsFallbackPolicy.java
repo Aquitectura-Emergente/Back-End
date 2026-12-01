@@ -7,7 +7,6 @@ import com.emsafe.aiforecasting.domain.model.AnalyticsSummary.Totals;
 import com.emsafe.aiforecasting.domain.model.AnalyticsSummary.WeekStats;
 import com.emsafe.aiforecasting.domain.model.AnalyticsSummary.WorkerStats;
 import com.emsafe.aiforecasting.domain.model.CriticalityLevel;
-import com.emsafe.aiforecasting.domain.model.Decimals;
 import com.emsafe.aiforecasting.domain.model.PeriodInsights;
 import com.emsafe.aiforecasting.domain.model.PeriodInsights.Finding;
 import com.emsafe.aiforecasting.domain.model.PeriodInsights.FindingLevel;
@@ -18,7 +17,6 @@ import com.emsafe.aiforecasting.domain.model.RecommendationType;
 import com.emsafe.aiforecasting.domain.model.RedactionSource;
 import com.emsafe.aiforecasting.domain.model.WorkerNames;
 
-import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -31,11 +29,18 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static com.emsafe.aiforecasting.domain.model.ForecastingRuleException.requirePresent;
+import static com.emsafe.aiforecasting.domain.services.InsightsText.criticality;
+import static com.emsafe.aiforecasting.domain.services.InsightsText.date;
+import static com.emsafe.aiforecasting.domain.services.InsightsText.indexWithUnit;
+import static com.emsafe.aiforecasting.domain.services.InsightsText.percent;
+import static com.emsafe.aiforecasting.domain.services.InsightsText.ratio;
+import static com.emsafe.aiforecasting.domain.services.InsightsText.week;
 
 /**
  * "Análisis con IA" con reglas deterministas a partir del {@link AnalyticsSummary}, con la misma
  * estructura que el del LLM. Se usa con el LLM deshabilitado, sin clave, ante error o timeout, o si
- * la respuesta no es válida. Solo lee el resumen: no recalcula nada.
+ * la respuesta no es válida. Solo lee el resumen: no recalcula nada. Los formatos son los del PDF del
+ * reporte de cumplimiento, que guarda estos textos tal cual (ver {@link InsightsText}).
  *
  * <ul>
  *   <li>Hallazgos (de mayor a menor nivel): excedencias del periodo y proyecciones CRITICAL
@@ -93,26 +98,26 @@ public class InsightsFallbackPolicy {
         Totals t = s.totals();
         StringBuilder text = new StringBuilder();
         if (t.closedSessions() == 0) {
-            text.append("Entre el ").append(s.from()).append(" y el ").append(s.to())
+            text.append("Entre el ").append(date(s.from())).append(" y el ").append(date(s.to()))
                     .append(" no hay jornadas cerradas registradas. ");
         } else {
-            text.append("Entre el ").append(s.from()).append(" y el ").append(s.to()).append(" se cerraron ")
+            text.append("Entre el ").append(date(s.from())).append(" y el ").append(date(s.to())).append(" se cerraron ")
                     .append(t.closedSessions()).append(plural(t.closedSessions(), " jornada", " jornadas"))
                     .append(" de ").append(t.workers()).append(plural(t.workers(), " operario", " operarios"))
-                    .append(": ").append(t.sessionsNearLimit()).append(" (").append(pct(t.sessionsNearLimitPct()))
-                    .append(" %) terminaron a ").append(Decimals.percent(t.nearLimitRatio()))
-                    .append(" % del límite o más y ").append(t.sessionsExceeded()).append(" (")
-                    .append(pct(t.sessionsExceededPct())).append(" %) lo superaron. ");
+                    .append(": ").append(t.sessionsNearLimit()).append(" (").append(percent(t.sessionsNearLimitPct()))
+                    .append(") terminaron al ").append(ratio(t.nearLimitRatio()))
+                    .append(" del límite o más y ").append(t.sessionsExceeded()).append(" (")
+                    .append(percent(t.sessionsExceededPct())).append(") lo superaron. ");
         }
         List<ProjectedCritical> projected = s.projectedCriticalWorkers();
         if (projected.isEmpty()) {
-            text.append("Ahora no hay operarios con proyección HIGH o CRITICAL en jornadas abiertas.");
+            text.append("Ahora no hay operarios con proyección alta o crítica en jornadas abiertas.");
         } else {
             long critical = projected.stream().filter(p -> p.criticality() == CriticalityLevel.CRITICAL).count();
             text.append("Ahora hay ").append(projected.size())
                     .append(plural(projected.size(), " operario", " operarios"))
-                    .append(" con proyección HIGH o CRITICAL en jornadas abiertas (").append(critical)
-                    .append(" CRITICAL).");
+                    .append(" con proyección alta o crítica en jornadas abiertas (").append(critical)
+                    .append(critical == 1 ? " crítica)." : " críticas).");
         }
         return text.toString();
     }
@@ -127,23 +132,23 @@ public class InsightsFallbackPolicy {
 
         if (t.sessionsExceeded() > 0) {
             critical.add(finding(t.sessionsExceeded() + plural(t.sessionsExceeded(), " jornada superó",
-                    " jornadas superaron") + " el límite en el periodo (" + pct(t.sessionsExceededPct())
-                    + " %): " + workers(n, "", exceededWorkers(s)) + ".", FindingLevel.CRITICO));
+                    " jornadas superaron") + " el límite en el periodo (" + percent(t.sessionsExceededPct())
+                    + "): " + workers(n, "", exceededWorkers(s)) + ".", FindingLevel.CRITICO));
         }
         List<Long> projectedCritical = projected(s, CriticalityLevel.CRITICAL);
         if (!projectedCritical.isEmpty()) {
-            critical.add(finding("Proyección CRITICAL en la jornada abierta " + workers(n, "de", projectedCritical)
+            critical.add(finding("Proyección crítica en la jornada abierta " + workers(n, "de", projectedCritical)
                     + ": se estima superar el límite antes del fin del turno.", FindingLevel.CRITICO));
         }
         List<Long> projectedHigh = projected(s, CriticalityLevel.HIGH);
         if (!projectedHigh.isEmpty()) {
-            attention.add(finding("Proyección HIGH en la jornada abierta " + workers(n, "de", projectedHigh)
+            attention.add(finding("Proyección alta en la jornada abierta " + workers(n, "de", projectedHigh)
                     + ": el índice se acerca al límite.", FindingLevel.ATENCION));
         }
         int nearOnly = t.sessionsNearLimit() - t.sessionsExceeded();
         if (nearOnly > 0) {
             attention.add(finding(nearOnly + plural(nearOnly, " jornada terminó", " jornadas terminaron")
-                    + " entre el " + Decimals.percent(t.nearLimitRatio()) + " % y el 100 % del límite.",
+                    + " entre el " + ratio(t.nearLimitRatio()) + " y el 100 % del límite.",
                     FindingLevel.ATENCION));
         }
         List<WorkerStats> recurrent = recurrentWarning(s);
@@ -155,9 +160,10 @@ public class InsightsFallbackPolicy {
         }
         Trend trend = trend(s.weeklyTrend());
         if (trend != null) {
-            String text = "El índice final promedio semanal pasó de " + index(trend.first().avgFinalIndex())
-                    + " uT·s (" + trend.first().isoWeek() + ") a " + index(trend.last().avgFinalIndex())
-                    + " uT·s (" + trend.last().isoWeek() + ")";
+            String text = "El índice final promedio semanal pasó de " + indexWithUnit(trend.first().avgFinalIndex())
+                    + " (semana del " + week(trend.first().weekStart()) + ") a "
+                    + indexWithUnit(trend.last().avgFinalIndex())
+                    + " (semana del " + week(trend.last().weekStart()) + ")";
             if (trend.changePct() > TREND_CHANGE_PCT) {
                 attention.add(finding(text + ": tendencia al alza.", FindingLevel.ATENCION));
             } else if (trend.changePct() < -TREND_CHANGE_PCT) {
@@ -169,7 +175,7 @@ public class InsightsFallbackPolicy {
         PositionStats top = topPosition(s);
         if (top != null) {
             info.add(finding(capitalize(position(top)) + " tiene el mayor índice final promedio ("
-                    + index(top.avgFinalIndex()) + " uT·s; máximo " + index(top.maxFinalIndex()) + " uT·s en "
+                    + indexWithUnit(top.avgFinalIndex()) + "; máximo " + indexWithUnit(top.maxFinalIndex()) + " en "
                     + top.sessions() + plural(top.sessions(), " jornada", " jornadas") + ").", FindingLevel.INFO));
         }
 
@@ -177,7 +183,7 @@ public class InsightsFallbackPolicy {
         all.addAll(attention);
         all.addAll(info);
         if (all.isEmpty()) {
-            all.add(finding("No hay jornadas cerradas en el periodo ni proyecciones HIGH o CRITICAL.",
+            all.add(finding("No hay jornadas cerradas en el periodo ni proyecciones altas o críticas.",
                     FindingLevel.INFO));
         }
         return all.stream().limit(PeriodInsights.MAX_FINDINGS).toList();
@@ -191,10 +197,10 @@ public class InsightsFallbackPolicy {
 
         DateTimeFormatter time = TIME.withZone(ZoneId.of(s.zone()));
         for (ProjectedCritical p : s.projectedCriticalWorkers().stream().limit(MAX_PROJECTED_ACTIONS).toList()) {
-            String reason = "Proyección " + p.criticality() + ": " + Decimals.percent(p.projectedRatio())
-                    + " % del límite al fin del turno"
+            String reason = "Proyección " + criticality(p.criticality()) + ": " + ratio(p.projectedRatio())
+                    + " del límite al fin del turno"
                     + (p.estimatedExceedanceAt() == null ? "" : "; excedencia estimada a las "
-                    + time.format(p.estimatedExceedanceAt()) + " (" + s.zone() + ")") + ".";
+                    + time.format(p.estimatedExceedanceAt()) + " (" + zoneLabel(s.zone()) + ")") + ".";
             if (p.recommendationType() == RecommendationType.ROTATION && p.targetWorkerId() != null) {
                 out.add(recommendation("Rotar " + n.with("a", p.workerId()) + " " + n.with("con", p.targetWorkerId())
                         + " en lo que resta del turno.", reason, InsightPriority.ALTA,
@@ -220,7 +226,7 @@ public class InsightsFallbackPolicy {
         if (top != null && t.sessionsNearLimit() > 0) {
             out.add(recommendation("Revisar el blindaje, la distancia a la fuente y los tiempos de permanencia "
                     + "en " + position(top) + ".", "Es el puesto con mayor índice final promedio ("
-                    + index(top.avgFinalIndex()) + " uT·s) y hubo jornadas cerca del límite.",
+                    + indexWithUnit(top.avgFinalIndex()) + ") y hubo jornadas cerca del límite.",
                     InsightPriority.MEDIA, List.of(), List.of(new PositionRef(top.positionId(), top.positionName()))));
         }
         List<WorkerStats> recurrent = recurrentWarning(s);
@@ -245,7 +251,7 @@ public class InsightsFallbackPolicy {
         }
         if (out.isEmpty()) {
             out.add(recommendation("Mantener el monitoreo y la capacitación periódica.",
-                    "No hay jornadas cerca del límite ni proyecciones HIGH o CRITICAL.", InsightPriority.BAJA,
+                    "No hay jornadas cerca del límite ni proyecciones altas o críticas.", InsightPriority.BAJA,
                     List.of(), List.of()));
         }
         return out.stream().limit(PeriodInsights.MAX_RECOMMENDATIONS).toList();
@@ -328,12 +334,9 @@ public class InsightsFallbackPolicy {
         return p.positionName() == null ? "el puesto " + p.positionId() : "el puesto " + p.positionName();
     }
 
-    private static String index(BigDecimal value) {
-        return value.setScale(0, RoundingMode.HALF_UP).toPlainString();
-    }
-
-    private static String pct(BigDecimal value) {
-        return value == null ? "0.00" : value.setScale(2, RoundingMode.HALF_UP).toPlainString();
+    /** "hora de Lima" para la zona del reporte; otra zona, por su identificador. */
+    private static String zoneLabel(String zone) {
+        return "America/Lima".equals(zone) ? "hora de Lima" : zone;
     }
 
     private static String plural(int n, String one, String many) {

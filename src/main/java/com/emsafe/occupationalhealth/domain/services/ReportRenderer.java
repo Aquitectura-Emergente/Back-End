@@ -1,6 +1,7 @@
 package com.emsafe.occupationalhealth.domain.services;
 
 import com.emsafe.occupationalhealth.domain.model.ComplianceReport;
+import com.emsafe.occupationalhealth.domain.model.ReportAiAnnex;
 
 /**
  * Convierte un reporte en el archivo exportable (informe §5.6.4, RF31).
@@ -12,8 +13,13 @@ import com.emsafe.occupationalhealth.domain.model.ComplianceReport;
  */
 public interface ReportRenderer {
 
-    /** El archivo listo para entregar. */
-    byte[] render(ComplianceReport report);
+    /**
+     * El archivo listo para entregar.
+     *
+     * @param aiAnnex el anexo consultivo guardado con el reporte; nulo en los reportes emitidos
+     *                antes de que existiera (no se dibuja la sección)
+     */
+    byte[] render(ComplianceReport report, ReportAiAnnex aiAnnex);
 
     /** Extensión del formato que produce, para nombrar el archivo. */
     String fileExtension();

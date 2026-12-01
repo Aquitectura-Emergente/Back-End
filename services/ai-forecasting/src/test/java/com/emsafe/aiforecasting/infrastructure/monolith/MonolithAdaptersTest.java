@@ -219,12 +219,12 @@ class MonolithAdaptersTest {
                         {"envelope":{"eventId":"ev-1","schemaVersion":1,"organizationId":8,
                                      "occurredAt":"2026-11-29T11:59:00","correlationId":"corr-1","causationId":"cause-1"},
                          "suggestionId":"a-1","workerId":101,"candidateWorkerIds":[200],
-                         "criticality":"HIGH","rationale":"r"}"""))
+                         "criticality":"HIGH","rationale":"r","sessionId":"S-1"}"""))
                 .andRespond(withStatus(HttpStatus.ACCEPTED));
 
         new OccupationalHealthGateway.Http(client).rotationSuggested(new RotationSuggestedMessage(
                 new Envelope("ev-1", 1, 8L, LocalDateTime.parse("2026-11-29T11:59:00"), "corr-1", "cause-1"),
-                "a-1", 101L, List.of(200L), null, "HIGH", "r"));
+                "a-1", 101L, List.of(200L), null, "HIGH", "r", "S-1"));
         server.verify();
     }
 

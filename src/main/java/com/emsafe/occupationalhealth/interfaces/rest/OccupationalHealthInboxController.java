@@ -66,7 +66,7 @@ public class OccupationalHealthInboxController {
         events.publishEvent(new ExposureSessionClosed(
                 EventEnvelope.of(in.organizationId()), in.sessionId(), in.snapshotId(),
                 in.workerId(), in.finalDose(), in.unit(), in.limit(), in.methodId(),
-                in.coverage(), in.finalizedAt()));
+                in.coverage(), in.finalizedAt(), in.endedAt()));
         return accepted("ExposureSessionClosed");
     }
 
@@ -76,7 +76,7 @@ public class OccupationalHealthInboxController {
         events.publishEvent(new RotationSuggested(
                 EventEnvelope.of(in.organizationId()), in.suggestionId(), in.workerId(),
                 in.candidateWorkerIds(), in.projectedExceedanceAt(), in.criticality(),
-                in.rationale()));
+                in.rationale(), in.sessionId()));
         return accepted("RotationSuggested");
     }
 

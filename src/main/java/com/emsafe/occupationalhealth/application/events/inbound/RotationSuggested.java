@@ -24,5 +24,7 @@ public record RotationSuggested(
         List<Long> candidateWorkerIds,
         LocalDateTime projectedExceedanceAt,
         String criticality,
-        String rationale) {
+        String rationale,
+        /** La jornada evaluada. Nula en emisores anteriores al 2026-12-01: se usa la del turno activo. */
+        String sessionId) {
 }

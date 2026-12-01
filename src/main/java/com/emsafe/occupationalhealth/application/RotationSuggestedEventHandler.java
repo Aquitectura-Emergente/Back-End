@@ -70,7 +70,11 @@ public class RotationSuggestedEventHandler {
         MitigationAction action = MitigationAction.propose(organizationId,
                 MitigationType.ROTATION, MitigationOrigin.AI_SUGGESTION,
                 MitigationTrigger.fromEvent(event.envelope().eventId(),
-                        TriggerKind.ROTATION_SUGGESTED, event.projectedExceedanceAt()),
+                        TriggerKind.ROTATION_SUGGESTED, event.projectedExceedanceAt(),
+                        // La jornada que evaluó AI Forecasting; si el emisor es anterior y no
+                        // la manda, la del turno activo (la sugerencia llega mientras dura).
+                        event.sessionId() != null ? event.sessionId()
+                                : atRiskShift.get().getExposureSessionId()),
                 event.rationale());
 
         Optional<WorkerShift> partner = firstViableCandidate(

@@ -11,6 +11,7 @@ import com.emsafe.occupationalhealth.infrastructure.persistence.AlertEvidenceRec
 import com.emsafe.occupationalhealth.infrastructure.persistence.ClosedSessionRecordRepository;
 import com.emsafe.occupationalhealth.infrastructure.persistence.ComplianceReportRepository;
 import com.emsafe.occupationalhealth.infrastructure.persistence.MitigationActionRepository;
+import com.emsafe.occupationalhealth.infrastructure.persistence.ReportAiAnnexRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
@@ -26,6 +27,10 @@ import java.util.List;
  * con su digest y guarda el archivo. Pedir el mismo reporte otra vez **no
  * sobrescribe**: crea una versión nueva con su propio digest, como exige la
  * regla 7.
+ *
+ * El anexo de IA llega ya preparado ({@link ReportAiAnnexComposer}, fuera de
+ * esta transacción) y se guarda junto al reporte: el PDF dibuja ese texto y no
+ * vuelve a pedirlo. No entra en el digest de las cifras; tiene su propia huella.
  */
 @Slf4j
 @Service
@@ -36,6 +41,7 @@ public class GenerateComplianceReportCommandHandler {
     private final ClosedSessionRecordRepository closedSessions;
     private final AlertEvidenceRecordRepository alertEvidence;
     private final MitigationActionRepository actionRepository;
+    private final ReportAiAnnexRepository aiAnnexRepository;
     private final ZoneExposurePort zoneExposurePort;
     private final ComplianceReportFactory factory;
     private final ReportRenderer renderer;
@@ -43,9 +49,11 @@ public class GenerateComplianceReportCommandHandler {
     private final MitigationAuditAdapter audit;
     private final ApplicationEventPublisher events;
 
-    @Transactional
-    public ComplianceReport handle(Long organizationId, ReportScope scope, Long workerId,
-                                   ReportPeriod period, Long generatedBy) {
+    /**
+     * Rechaza con 422 un alcance incoherente. Pública para validar la petición
+     * antes de pedir el anexo a AI Forecasting.
+     */
+    public static void requireValidTarget(ReportScope scope, Long workerId) {
         if (scope.allowsIndividualData() && workerId == null) {
             throw new MitigationUnprocessableException(
                     "A WORKER report requires a workerId");
@@ -53,6 +61,15 @@ public class GenerateComplianceReportCommandHandler {
         if (!scope.allowsIndividualData() && workerId != null) {
             throw new MitigationUnprocessableException(
                     "A PLANT_ZONE report cannot target a worker (RF32, RNF11)");
+        }
+    }
+
+    @Transactional
+    public ComplianceReport handle(Long organizationId, ReportScope scope, Long workerId,
+                                   ReportPeriod period, Long generatedBy, ReportAiAnnex aiAnnex) {
+        requireValidTarget(scope, workerId);
+        if (aiAnnex == null) {
+            throw new IllegalArgumentException("The AI annex is required (it may be UNAVAILABLE)");
         }
 
         int version = nextVersion(organizationId, scope, workerId, period);
@@ -63,10 +80,12 @@ public class GenerateComplianceReportCommandHandler {
                         zoneExposurePort.zoneStatistics(organizationId, period));
 
         ComplianceReport saved = reportRepository.save(report);
+        aiAnnex.attachTo(saved);
+        ReportAiAnnex annex = aiAnnexRepository.save(aiAnnex);
 
         // El archivo se produce en la misma transacción que el reporte: si la
         // escritura falla, no queda un reporte sin su PDF.
-        byte[] rendered = renderer.render(saved);
+        byte[] rendered = renderer.render(saved, annex);
         String reference = storage.store(saved, rendered, renderer.fileExtension());
         saved.markExported(reference);
         saved = reportRepository.save(saved);
@@ -80,8 +99,8 @@ public class GenerateComplianceReportCommandHandler {
                 period.toString(), saved.getVersion(),
                 saved.getEvidenceDigest().getValue()));
 
-        log.info("Generated compliance report {} (scope={}, version={}, entries={})",
-                saved.getId(), scope, version, saved.getEntries().size());
+        log.info("Generated compliance report {} (scope={}, version={}, entries={}, aiAnnex={})",
+                saved.getId(), scope, version, saved.getEntries().size(), annex.getStatus());
         return saved;
     }
 
@@ -97,7 +116,7 @@ public class GenerateComplianceReportCommandHandler {
         byte[] content = (report.getFileReference() == null)
                 // Un reporte sin archivo es recuperable: se vuelve a dibujar desde
                 // su contenido, que es inmutable, así que sale lo mismo.
-                ? renderer.render(report)
+                ? renderer.render(report, aiAnnexRepository.findByReportId(report.getId()).orElse(null))
                 : storage.retrieve(report.getFileReference());
 
         audit.recordGranted(report.getOrganizationId(), actorId, "ComplianceReport",
@@ -109,8 +128,9 @@ public class GenerateComplianceReportCommandHandler {
 
     private ComplianceReport buildForWorker(Long organizationId, Long workerId,
                                             ReportPeriod period, int version, Long generatedBy) {
+        // Los días del período son de Lima y las jornadas se guardan en UTC.
         List<ClosedSessionRecord> sessions = closedSessions.findByWorkerAndPeriod(
-                organizationId, workerId, period.startOfPeriod(), period.endOfPeriod());
+                organizationId, workerId, period.startOfPeriodUtc(), period.endOfPeriodUtc());
         List<MitigationAction> actions = actionRepository.findByWorkerAndPeriod(
                 organizationId, workerId, period.startOfPeriod(), period.endOfPeriod());
         List<AlertEvidenceRecord> alerts = alertEvidence.findByWorker(organizationId, workerId);
