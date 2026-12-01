@@ -95,13 +95,31 @@ class DosimetryOutboxRelayAiForecastingTest {
 
         assertThat(client.received).containsExactly(
                 new AiForecastingClient.ExposureSnapshot("ev-open", "ev-open", 8L, 101L, "S-1", null, 10L,
-                        new BigDecimal("0"), new BigDecimal("12000"), Instant.parse("2026-11-10T08:00:00Z"), null,
-                        Instant.parse("2026-11-10T08:00:00Z")),
+                        new BigDecimal("0.000000"), new BigDecimal("12000.000000"),
+                        Instant.parse("2026-11-10T08:00:00Z"), null, Instant.parse("2026-11-10T08:00:00Z")),
                 new AiForecastingClient.ExposureWarningRaised("ev-warn", "ev-warn", 8L, "S-1", 101L,
-                        new BigDecimal("7200"), new BigDecimal("12000"), 7L, Instant.parse("2026-11-10T12:00:00Z"),
+                        new BigDecimal("7200.000000"), new BigDecimal("12000.000000"), 7L,
+                        Instant.parse("2026-11-10T12:00:00Z"),
                         "MAGNETIC_TIME_INDEX_V1", "uT*s"));
         assertThat(opened.getPublishedAt()).isEqualTo(NOW);
         assertThat(warning.getPublishedAt()).isEqualTo(NOW);
+    }
+
+    @Test
+    @DisplayName("los índices viajan con 6 decimales: el inbox rechaza con 400 los que traen más")
+    void indexesAreRoundedToTheInboxScale() throws Exception {
+        Recording client = new Recording();
+        DosimetryEvent warning = event("ev-warn", DosimetryOutboxRelay.WARNING_RAISED, Map.of("sessionId", "S-1",
+                "workerId", 101L, "accumulatedIndex", new BigDecimal("275.795982120000"),
+                "limitIndex", new BigDecimal("100.000000000000"), "limitVersionId", 7L,
+                "capturedAt", Instant.parse("2026-11-10T12:00:00Z"), "methodId", "MAGNETIC_TIME_INDEX_V1",
+                "unit", "uT*s"));
+
+        assertThat(relay(client, warning).drainOnce()).isEqualTo(1);
+
+        AiForecastingClient.ExposureWarningRaised sent = (AiForecastingClient.ExposureWarningRaised) client.received.get(0);
+        assertThat(sent.accumulatedIndex()).isEqualTo(new BigDecimal("275.795982"));
+        assertThat(sent.limitIndex()).isEqualTo(new BigDecimal("100.000000"));
     }
 
     @Test

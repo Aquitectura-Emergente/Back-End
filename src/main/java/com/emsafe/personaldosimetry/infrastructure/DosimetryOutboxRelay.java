@@ -345,8 +345,8 @@ public class DosimetryOutboxRelay {
                 text(payload.get("sessionId")),
                 null,
                 number(payload.get("positionId")),
-                decimal(payload.get("accumulatedIndex")),
-                decimal(payload.get("limitIndex")),
+                forecastIndex(payload.get("accumulatedIndex")),
+                forecastIndex(payload.get("limitIndex")),
                 startedAt,
                 null,
                 startedAt);
@@ -367,8 +367,8 @@ public class DosimetryOutboxRelay {
                 event.getOrganizationId(),
                 text(payload.get("sessionId")),
                 number(payload.get("workerId")),
-                decimal(payload.get("accumulatedIndex")),
-                decimal(payload.get("limitIndex")),
+                forecastIndex(payload.get("accumulatedIndex")),
+                forecastIndex(payload.get("limitIndex")),
                 number(payload.get("limitVersionId")),
                 instant(payload.get("capturedAt")),
                 text(payload.get("methodId")),
@@ -432,6 +432,15 @@ public class DosimetryOutboxRelay {
      */
     private BigDecimal decimal(Object value) {
         return value == null ? null : json.convertValue(value, BigDecimal.class);
+    }
+
+    /**
+     * AI Forecasting acepta como máximo 6 decimales (la escala de su base) y
+     * rechaza con 400 lo demás; el acumulado de dosimetría llega con 12.
+     */
+    private BigDecimal forecastIndex(Object value) {
+        BigDecimal index = decimal(value);
+        return index == null ? null : index.setScale(6, RoundingMode.HALF_UP);
     }
 
     private LocalDateTime dateTime(Object value) {

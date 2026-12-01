@@ -76,6 +76,14 @@ Portal ──HTTP──► monolito (todo)  y  ──HTTP──► AI Forecastin
 | `EMSAFE_MQTT_HOST`, `_PORT`, `_TLS`, `_USERNAME`, `_PASSWORD` | el broker |
 | `EMSAFE_MQTT_CLIENT_ID` | por defecto `emsafe-ingestion`. Tiene que ser distinto del del monolito (`emsafe-backend`) |
 
+## En Azure Container Apps
+
+- **La ingesta va con `min-replicas 1` siempre.** No recibe HTTP, y Container Apps solo
+  despierta una app por HTTP: con `min 0` se dormiría y no volvería a arrancar.
+- El monolito y AI Forecasting pueden quedarse en `min 0`: la ingesta despierta al monolito,
+  y el monolito despierta a AI Forecasting, con su primera petición.
+- **Una réplica como máximo en el monolito** (STOMP en memoria).
+
 ## Diagnóstico
 
 - **Ingesta:** `GET http://localhost:8091/status` da los contadores: recibidos, entregados, en cola, descartados por contrato, rechazados por el monolito, reintentos y último error.
