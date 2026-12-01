@@ -4,11 +4,13 @@ import com.emsafe.iam.domain.model.AppUser;
 import com.emsafe.occupationalhealth.application.GenerateComplianceReportCommandHandler;
 import com.emsafe.occupationalhealth.application.IdempotencyGuard;
 import com.emsafe.occupationalhealth.application.MitigationAccessPolicy;
+import com.emsafe.occupationalhealth.application.ReportAiAnnexComposer;
 import com.emsafe.occupationalhealth.domain.model.ComplianceReport;
 import com.emsafe.occupationalhealth.domain.model.ReportPeriod;
 import com.emsafe.occupationalhealth.domain.model.ReportScope;
 import com.emsafe.occupationalhealth.domain.services.ReportRenderer;
 import com.emsafe.occupationalhealth.infrastructure.persistence.ComplianceReportRepository;
+import com.emsafe.occupationalhealth.infrastructure.persistence.ReportAiAnnexRepository;
 import com.emsafe.occupationalhealth.interfaces.rest.dto.ComplianceReportResource;
 import com.emsafe.occupationalhealth.interfaces.rest.dto.ComplianceReportSummaryResource;
 import com.emsafe.occupationalhealth.interfaces.rest.dto.GenerateComplianceReportRequest;
@@ -38,7 +40,9 @@ import java.util.List;
 public class ComplianceReportController {
 
     private final GenerateComplianceReportCommandHandler generateHandler;
+    private final ReportAiAnnexComposer aiAnnexComposer;
     private final ComplianceReportRepository reportRepository;
+    private final ReportAiAnnexRepository aiAnnexRepository;
     private final ReportRenderer renderer;
     private final IdempotencyGuard idempotency;
     private final MitigationAccessPolicy accessPolicy;
@@ -54,15 +58,20 @@ public class ComplianceReportController {
         // Sin la clave, repetir la petición crea una versión nueva — que es el
         // comportamiento correcto de la regla 7. Con la clave, un doble toque
         // devuelve la versión que ya se generó.
+        ReportScope scope = ReportScope.from(req.scope());
+        ReportPeriod period = ReportPeriod.of(req.from(), req.to());
+        GenerateComplianceReportCommandHandler.requireValidTarget(scope, req.workerId());
+
+        // El anexo de IA se pide dentro de runOnce (un doble toque no vuelve a llamar a
+        // AI Forecasting) pero fuera de la transacción del handler. Nunca falla: sin IA,
+        // el anexo queda como "no disponible" y el reporte se emite igual.
         Long reportId = idempotency.runOnce(organizationId, idempotencyKey,
                 "POST /compliance-reports",
-                () -> generateHandler.handle(organizationId, ReportScope.from(req.scope()),
-                        req.workerId(), ReportPeriod.of(req.from(), req.to()),
-                        sso.getId()).getId());
+                () -> generateHandler.handle(organizationId, scope, req.workerId(), period, sso.getId(),
+                        aiAnnexComposer.compose(organizationId, scope, req.workerId(), period)).getId());
 
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.ok(
-                "Compliance report generated",
-                ComplianceReportResource.from(load(reportId, organizationId))));
+                "Compliance report generated", resource(load(reportId, organizationId))));
     }
 
     /**
@@ -91,7 +100,7 @@ public class ComplianceReportController {
             @PathVariable Long id, Authentication auth) {
         AppUser user = accessPolicy.assertCanRead(auth);
         ComplianceReport report = load(id, accessPolicy.organizationOf(user));
-        return ResponseEntity.ok(ApiResponse.ok(ComplianceReportResource.from(report)));
+        return ResponseEntity.ok(ApiResponse.ok(resource(report)));
     }
 
     /**
@@ -123,6 +132,11 @@ public class ComplianceReportController {
                 .header(HttpHeaders.CONTENT_DISPOSITION,
                         "attachment; filename=\"" + filename + "\"")
                 .body(content);
+    }
+
+    private ComplianceReportResource resource(ComplianceReport report) {
+        return ComplianceReportResource.from(report,
+                aiAnnexRepository.findByReportId(report.getId()).orElse(null));
     }
 
     private ComplianceReport load(Long id, Long organizationId) {

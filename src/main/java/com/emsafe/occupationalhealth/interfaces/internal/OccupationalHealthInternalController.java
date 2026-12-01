@@ -45,7 +45,7 @@ public class OccupationalHealthInternalController {
     public record RotationSuggestedMessage(@Valid @NotNull Envelope envelope, String suggestionId,
                                            @NotNull Long workerId, List<Long> candidateWorkerIds,
                                            LocalDateTime projectedExceedanceAt, String criticality,
-                                           String rationale) {
+                                           String rationale, String sessionId) {
     }
 
     @PostMapping("/rotation-suggested")
@@ -57,7 +57,7 @@ public class OccupationalHealthInternalController {
                         e.correlationId() == null ? e.eventId() : e.correlationId(), e.causationId()),
                 m.suggestionId(), m.workerId(),
                 m.candidateWorkerIds() == null ? List.of() : m.candidateWorkerIds(),
-                m.projectedExceedanceAt(), m.criticality(), m.rationale()));
+                m.projectedExceedanceAt(), m.criticality(), m.rationale(), m.sessionId()));
         return ResponseEntity.status(HttpStatus.ACCEPTED).build();
     }
 }

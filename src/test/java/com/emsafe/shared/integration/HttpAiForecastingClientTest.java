@@ -114,10 +114,55 @@ class HttpAiForecastingClientTest {
     }
 
     @Test
+    @DisplayName("el análisis del periodo se pide sin refresh, con el token de servicio, y se lee el contrato")
+    void readsPeriodInsightsWithoutRefresh() {
+        server.expect(requestTo(BASE + "/api/v1/ai-forecasting/analytics/organizations/8/insights"
+                        + "?from=2026-11-01&to=2026-11-30&zone=America/Lima"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(request -> {
+                    String token = request.getHeaders().getFirst("Authorization").substring(7);
+                    assertThat(jwt.isServiceToken(token)).isTrue();
+                    assertThat(request.getURI().getQuery()).doesNotContain("refresh");
+                })
+                .andRespond(withSuccess("""
+                        {"success":true,"data":{"organizationId":8,"generatedBy":"LLM","model":"gemini-x",
+                         "generatedAt":"2026-11-30T20:00:00Z","period":{"from":"2026-11-01","to":"2026-11-30",
+                         "zone":"America/Lima"},"isAdvisory":true,"disclaimer":"Aviso","resumen":"Resumen",
+                         "hallazgos":[{"texto":"H1","nivel":"CRITICO"}],
+                         "recomendaciones":[{"accion":"A1","motivo":"M1","prioridad":"ALTA",
+                           "operariosAfectados":[12],"puestosAfectados":[]}],
+                         "calidadDatos":"Completa"}}""", org.springframework.http.MediaType.APPLICATION_JSON));
+
+        AiForecastingClient.PeriodInsights insights = client.periodInsights(8L,
+                java.time.LocalDate.of(2026, 11, 1), java.time.LocalDate.of(2026, 11, 30), "America/Lima")
+                .orElseThrow();
+
+        assertThat(insights.generatedBy()).isEqualTo("LLM");
+        assertThat(insights.generatedAt()).isEqualTo(Instant.parse("2026-11-30T20:00:00Z"));
+        assertThat(insights.hallazgos()).containsExactly(new AiForecastingClient.Hallazgo("H1", "CRITICO"));
+        assertThat(insights.recomendaciones().get(0).operariosAfectados()).containsExactly(12L);
+        assertThat(insights.calidadDatos()).isEqualTo("Completa");
+        server.verify();
+    }
+
+    @Test
+    @DisplayName("si el análisis falla, lanza con el estado para que el reporte use la nota de no disponible")
+    void insightsFailureThrows() {
+        server.expect(requestTo(org.hamcrest.Matchers.startsWith(BASE + "/api/v1/ai-forecasting/analytics")))
+                .andRespond(withStatus(HttpStatus.BAD_GATEWAY));
+
+        assertThatThrownBy(() -> client.periodInsights(8L, java.time.LocalDate.of(2026, 11, 1),
+                java.time.LocalDate.of(2026, 11, 30), "America/Lima"))
+                .isInstanceOfSatisfying(DeliveryException.class, e -> assertThat(e.status()).isEqualTo(502));
+    }
+
+    @Test
     @DisplayName("sin URL configurada el cliente está apagado y no hace nada")
     void disabledClientDoesNothing() {
         AiForecastingClient disabled = AiForecastingClient.disabled();
         assertThat(disabled.enabled()).isFalse();
         disabled.exposureWarningRaised(warning());
+        assertThat(disabled.periodInsights(8L, java.time.LocalDate.of(2026, 11, 1),
+                java.time.LocalDate.of(2026, 11, 30), "America/Lima")).isEmpty();
     }
 }

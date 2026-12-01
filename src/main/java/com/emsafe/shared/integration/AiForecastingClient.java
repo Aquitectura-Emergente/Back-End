@@ -1,7 +1,12 @@
 package com.emsafe.shared.integration;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Optional;
 
 /**
  * El inbox del microservicio AI Forecasting ({@code services/ai-forecasting}), visto desde el
@@ -15,12 +20,16 @@ import java.time.Instant;
  *
  * <p>Los cuerpos son los de {@code ForecastingRequests} del servicio; los campos se llaman igual que
  * los comandos que el relay construía antes.</p>
+ *
+ * <p>Además lee el análisis del periodo ({@link #periodInsights}) para el anexo consultivo del
+ * reporte de cumplimiento de Occupational Health.</p>
  */
 public interface AiForecastingClient {
 
     String SNAPSHOT_PATH = "/api/v1/ai-forecasting/inbox/exposure-snapshot";
     String WARNING_PATH = "/api/v1/ai-forecasting/inbox/exposure-warning-raised";
     String SHIFT_UPDATED_PATH = "/api/v1/ai-forecasting/inbox/shift-updated";
+    String INSIGHTS_PATH = "/api/v1/ai-forecasting/analytics/organizations/{organizationId}/insights";
 
     /** {@code false} si no hay URL configurada: AI Forecasting no está desplegado y no se le entrega nada. */
     boolean enabled();
@@ -30,6 +39,17 @@ public interface AiForecastingClient {
     void exposureWarningRaised(ExposureWarningRaised body);
 
     void shiftUpdated(ShiftUpdated body);
+
+    /**
+     * El "Análisis con IA" del periodo, tal como lo ve el SSO en el portal. Sin {@code refresh}: si el
+     * SSO lo pidió hace menos de 10 min para el mismo periodo y zona, AI Forecasting devuelve el mismo.
+     *
+     * @return vacío si AI Forecasting no está desplegado (sin URL)
+     * @throws DeliveryException si no responde o no contesta 2xx
+     */
+    default Optional<PeriodInsights> periodInsights(Long organizationId, LocalDate from, LocalDate to, String zone) {
+        return Optional.empty();
+    }
 
     /** Sin servicio: no entrega nada y {@link #enabled()} es {@code false}. */
     static AiForecastingClient disabled() {
@@ -66,6 +86,26 @@ public interface AiForecastingClient {
 
     record ShiftUpdated(String eventId, String correlationId, Long organizationId, Long workerId,
                         String sessionId, String zoneId, Long positionId, Instant plannedShiftEnd) {
+    }
+
+    /**
+     * {@code InsightsResources.Insights} del servicio: los nombres en español son los del contrato.
+     * {@code generatedBy}: LLM (Gemini) o FALLBACK (reglas deterministas).
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record PeriodInsights(Long organizationId, String generatedBy, String model, Instant generatedAt,
+                          String disclaimer, String resumen, List<Hallazgo> hallazgos,
+                          List<Recomendacion> recomendaciones, String calidadDatos) {
+    }
+
+    /** {@code nivel}: INFO, ATENCION o CRITICO. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record Hallazgo(String texto, String nivel) {
+    }
+
+    /** {@code prioridad}: ALTA, MEDIA o BAJA. {@code operariosAfectados}: workerIds. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record Recomendacion(String accion, String motivo, String prioridad, List<Long> operariosAfectados) {
     }
 
     /** La entrega no terminó en 2xx. {@code status} es 0 si ni siquiera hubo respuesta. */

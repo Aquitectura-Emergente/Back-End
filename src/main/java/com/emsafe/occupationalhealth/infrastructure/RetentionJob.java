@@ -43,6 +43,7 @@ public class RetentionJob {
     private static final int INBOX_RETENTION_DAYS = 30;
 
     private final ComplianceReportRepository reports;
+    private final ReportAiAnnexRepository aiAnnexes;
     private final MitigationActionRepository actions;
     private final WorkerShiftRepository shifts;
     private final ClosedSessionRecordRepository closedSessions;
@@ -101,6 +102,8 @@ public class RetentionJob {
         List<ComplianceReport> expired = reports.findByGeneratedAtBefore(threshold);
         if (expired.isEmpty()) return 0;
         expired.forEach(r -> storage.delete(r.getFileReference()));
+        // El anexo de IA tiene clave ajena al reporte: se borra antes.
+        aiAnnexes.deleteByReportIds(expired.stream().map(ComplianceReport::getId).toList());
         reports.deleteAll(expired);
         log.info("Retention: removed {} compliance report(s) and their files", expired.size());
         return expired.size();

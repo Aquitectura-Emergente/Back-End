@@ -323,6 +323,8 @@ public class PersonalDosimetryService {
         payload.put("coverageComplete", session.coverageComplete());
         payload.put("finalizedBy", finalizedBy);
         payload.put("finalizedAt", finalizedAt);
+        // Cuándo terminó la jornada; finalizedAt es cuándo se concilió.
+        payload.put("endedAt", session.getEndedAt());
         payload.put("methodId", ExposureIndex.METHOD);
         payload.put("unit", ExposureIndex.UNIT);
         emit(session.getOrganizationId(), "ExposureSessionClosed", payload, finalizedAt);

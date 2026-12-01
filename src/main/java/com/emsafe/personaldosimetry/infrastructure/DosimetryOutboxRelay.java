@@ -247,7 +247,10 @@ public class DosimetryOutboxRelay {
                 decimal(payload.get("limitIndex")),
                 text(payload.get("methodId")),
                 coverage(payload),
-                finalizedAt(event, payload));
+                finalizedAt(event, payload),
+                // Fin real de la jornada: con él Occupational Health fecha la fila del
+                // reporte. Los eventos anteriores al 2026-12-01 no lo llevan (null).
+                dateTime(payload.get("endedAt")));
     }
 
     /**

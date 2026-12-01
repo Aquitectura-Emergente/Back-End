@@ -13,6 +13,8 @@ public record RotationSuggestedInput(
         List<Long> candidateWorkerIds,
         LocalDateTime projectedExceedanceAt,
         String criticality,
-        String rationale
+        String rationale,
+        /** Opcional: la jornada evaluada. */
+        String sessionId
 ) {
 }

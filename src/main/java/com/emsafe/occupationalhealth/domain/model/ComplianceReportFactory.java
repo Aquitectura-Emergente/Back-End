@@ -4,7 +4,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.List;
 import java.util.Map;
-import java.util.function.Function;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -58,7 +58,8 @@ public class ComplianceReportFactory {
             ReportEntry entry = ReportEntry.builder()
                     .organizationId(organizationId)
                     .sessionId(session.getSessionId())
-                    .entryDate(session.getFinalizedAt().toLocalDate())
+                    // La fecha de la jornada en Lima, no la de su consolidación.
+                    .entryDate(session.shiftDate())
                     .finalDose(session.getFinalDose())
                     .build();
 
@@ -80,10 +81,11 @@ public class ComplianceReportFactory {
         for (MitigationAction orphan : actionsWithoutSession(actions, sessions)) {
             ReportEntry entry = ReportEntry.builder()
                     .organizationId(organizationId)
-                    .entryDate(orphan.getCreatedAt().toLocalDate())
+                    .entryDate(limaDate(orphan.getCreatedAt()))
                     .build();
             entry.getSources().add(ReportEntrySource.action(orphan.getId()));
-            if (orphan.getTrigger() != null && orphan.getTrigger().getSourceEventId() != null) {
+            if (orphan.getTrigger() != null && orphan.getTrigger().getSourceEventId() != null
+                    && orphan.getTrigger().getKind() == TriggerKind.OCCUPATIONAL_LIMIT_EXCEEDED) {
                 entry.getSources().add(ReportEntrySource.of(
                         ReportEntrySource.SourceType.EXCEEDANCE,
                         orphan.getTrigger().getSourceEventId()));
@@ -131,25 +133,40 @@ public class ComplianceReportFactory {
         return report;
     }
 
-    /** Acciones cuyo disparador apunta a la jornada indicada. */
+    /**
+     * Acciones cuyo disparador ocurrió en la jornada indicada.
+     *
+     * <p>Hasta el 2026-12-01 se enlazaban por coincidir el día de creación de la
+     * acción con el día de cierre de la jornada: una sola medida aparecía como
+     * origen de todas las jornadas cerradas ese día (y, como las jornadas se
+     * fechaban por su consolidación, a menudo de todas). Ahora el enlace es la
+     * jornada que guarda el propio disparador.</p>
+     */
     private List<MitigationAction> actionsOf(List<MitigationAction> actions,
                                              ClosedSessionRecord session) {
         return actions.stream()
-                .filter(a -> a.getCreatedAt() != null)
-                .filter(a -> a.getCreatedAt().toLocalDate()
-                        .equals(session.getFinalizedAt().toLocalDate()))
+                .filter(a -> session.getSessionId().equals(sessionOf(a)))
                 .toList();
     }
 
+    /** Acciones sin jornada conocida o cuya jornada no está en el reporte. */
     private List<MitigationAction> actionsWithoutSession(List<MitigationAction> actions,
                                                          List<ClosedSessionRecord> sessions) {
-        Function<MitigationAction, java.time.LocalDate> day =
-                a -> a.getCreatedAt() != null ? a.getCreatedAt().toLocalDate() : null;
-        List<java.time.LocalDate> covered = sessions.stream()
-                .map(s -> s.getFinalizedAt().toLocalDate())
-                .toList();
+        Set<String> covered = sessions.stream()
+                .map(ClosedSessionRecord::getSessionId)
+                .collect(Collectors.toSet());
         return actions.stream()
-                .filter(a -> day.apply(a) == null || !covered.contains(day.apply(a)))
+                .filter(a -> sessionOf(a) == null || !covered.contains(sessionOf(a)))
                 .toList();
+    }
+
+    /** createdAt se guarda con la hora del servidor (LocalDateTime.now()); la fila va en fecha de Lima. */
+    private static java.time.LocalDate limaDate(java.time.LocalDateTime serverTime) {
+        return serverTime == null ? null : serverTime.atZone(java.time.ZoneId.systemDefault())
+                .withZoneSameInstant(ReportPeriod.REPORT_ZONE).toLocalDate();
+    }
+
+    private static String sessionOf(MitigationAction action) {
+        return action.getTrigger() != null ? action.getTrigger().getSourceSessionId() : null;
     }
 }

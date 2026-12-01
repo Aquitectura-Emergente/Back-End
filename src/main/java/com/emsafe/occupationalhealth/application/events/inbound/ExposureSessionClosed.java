@@ -21,5 +21,7 @@ public record ExposureSessionClosed(
         BigDecimal limit,
         String methodId,
         String coverage,
-        LocalDateTime finalizedAt) {
+        LocalDateTime finalizedAt,
+        /** Fin real de la jornada (UTC). Puede faltar en emisores antiguos. */
+        LocalDateTime endedAt) {
 }

@@ -53,7 +53,7 @@ public class OccupationalLimitExceededEventHandler {
         MitigationAction action = MitigationAction.propose(organizationId,
                 MitigationType.RELOCATION, MitigationOrigin.LIMIT_EXCEEDED,
                 MitigationTrigger.fromEvent(event.envelope().eventId(),
-                        TriggerKind.OCCUPATIONAL_LIMIT_EXCEEDED, event.detectedAt()),
+                        TriggerKind.OCCUPATIONAL_LIMIT_EXCEEDED, event.detectedAt(), event.sessionId()),
                 "Occupational limit exceeded on session " + event.sessionId());
 
         // El destino no se conoce todavía: la excedencia dice que hay que sacar
